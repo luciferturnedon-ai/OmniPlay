@@ -15,6 +15,12 @@ enum class SortOption(val label: String) {
     SIZE_DESC("Largest")
 }
 
+enum class RepeatMode(val label: String) {
+    OFF("Off"),
+    ALL("All"),
+    ONE("One")
+}
+
 data class MediaItem(
     val id: String,
     val uriString: String,
@@ -28,7 +34,9 @@ data class MediaItem(
     val mimeType: String? = null,
     val folderName: String? = null,
     val artist: String? = null,
-    val extension: String = ""
+    val extension: String = "",
+    val vlcOptions: List<String> = emptyList(),
+    val sourceLabel: String? = null
 ) {
     val uri: Uri get() = Uri.parse(uriString)
 
@@ -45,13 +53,80 @@ data class MediaItem(
 
     val formatBadge: String
         get() = extension.uppercase().ifBlank {
-            when (kind) {
+            sourceLabel ?: when (kind) {
                 MediaKind.STREAM -> "STREAM"
                 MediaKind.AUDIO -> "AUDIO"
                 MediaKind.VIDEO -> "VIDEO"
             }
         }
 }
+
+data class MediaFolder(
+    val name: String,
+    val items: List<MediaItem>
+) {
+    val totalSizeBytes: Long get() = items.sumOf { it.sizeBytes }
+    val totalDurationMs: Long get() = items.sumOf { it.durationMs }
+}
+
+data class CustomPlaylist(
+    val id: String,
+    val name: String,
+    val items: List<MediaItem> = emptyList()
+)
+
+data class NetworkServer(
+    val id: String,
+    val name: String,
+    val protocol: String, // "smb", "ftp", "sftp", "http", "https", "nfs"
+    val host: String,
+    val path: String = "",
+    val username: String = "",
+    val password: String = ""
+) {
+    fun toUriString(): String {
+        val cleanProto = protocol.lowercase().trimEnd(':', '/')
+        val cleanHost = host.trim().trim('/')
+        val cleanPath = path.trim().trimStart('/')
+        return if (cleanPath.isEmpty()) {
+            "$cleanProto://$cleanHost/"
+        } else {
+            "$cleanProto://$cleanHost/$cleanPath"
+        }
+    }
+
+    fun toVlcOptions(): List<String> {
+        val opts = mutableListOf<String>()
+        if (username.isNotBlank() && protocol.lowercase() == "smb") {
+            opts.add(":smb-user=$username")
+            if (password.isNotBlank()) opts.add(":smb-pwd=$password")
+        }
+        return opts
+    }
+}
+
+data class DriveItem(
+    val id: String,
+    val name: String,
+    val mimeType: String,
+    val sizeBytes: Long = 0L,
+    val isFolder: Boolean = mimeType == "application/vnd.google-apps.folder"
+)
+
+data class DriveSavedLink(
+    val id: String,
+    val title: String,
+    val fileId: String,
+    val streamUrl: String
+)
+
+data class EqualizerState(
+    val enabled: Boolean = false,
+    val presetIndex: Int = -1,
+    val preAmp: Float = 0f,
+    val bands: List<Float> = List(10) { 0f },
+    val volumeBoostPercent: Int = 100
+)
 
 data class HistoryEntry(
     val uriString: String,
@@ -80,8 +155,15 @@ enum class DecoderMode(val label: String) {
 
 enum class AspectMode(val label: String) {
     FIT("Fit"),
-    FILL("Fill"),
+    FILL("Crop"),
+    STRETCH("Stretch"),
+    ORIGINAL("100%"),
     RATIO_16_9("16:9"),
+    RATIO_16_10("16:10"),
     RATIO_4_3("4:3"),
-    ORIGINAL("Original")
+    RATIO_2_1("2:1"),
+    RATIO_21_9("21:9"),
+    RATIO_239_1("2.39:1"),
+    RATIO_5_4("5:4"),
+    CUSTOM("Custom")
 }

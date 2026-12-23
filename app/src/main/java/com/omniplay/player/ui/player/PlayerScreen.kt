@@ -1,19 +1,11 @@
 package com.omniplay.player.ui.player
 
 import android.app.Activity
-import android.content.BroadcastReceiver
 import android.content.Context
-import android.content.Intent
-import android.content.IntentFilter
 import android.content.pm.ActivityInfo
-import android.media.AudioAttributes
-import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
-import android.os.Handler
-import android.os.Looper
-import android.os.ParcelFileDescriptor
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.Toast
@@ -21,18 +13,19 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
 import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.RepeatMode as AnimRepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -48,31 +41,44 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.Audiotrack
 import androidx.compose.material.icons.rounded.BrightnessHigh
+import androidx.compose.material.icons.rounded.Cast
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Equalizer
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.FastForward
 import androidx.compose.material.icons.rounded.FastRewind
 import androidx.compose.material.icons.rounded.Forward10
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
+import androidx.compose.material.icons.rounded.Loop
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PictureInPictureAlt
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Repeat
+import androidx.compose.material.icons.rounded.RepeatOne
 import androidx.compose.material.icons.rounded.Replay10
 import androidx.compose.material.icons.rounded.ScreenRotation
+import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Subtitles
+import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
@@ -89,6 +95,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -96,13 +103,13 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -112,7 +119,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -120,16 +126,15 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.omniplay.player.data.MediaScanner
-import com.omniplay.player.data.PlaybackHistoryStore
-import com.omniplay.player.model.AspectMode
 import com.omniplay.player.model.DecoderMode
-import com.omniplay.player.model.MediaItem
 import com.omniplay.player.model.MediaKind
-import com.omniplay.player.model.TrackInfo
+import com.omniplay.player.model.RepeatMode
+import com.omniplay.player.playback.PlayerEngine
 import com.omniplay.player.ui.theme.ElectricCyan
 import com.omniplay.player.ui.theme.ErrorCoral
 import com.omniplay.player.ui.theme.IndigoAccent
 import com.omniplay.player.ui.theme.OutlineSubtle
+import com.omniplay.player.ui.theme.SuccessMint
 import com.omniplay.player.ui.theme.SurfaceDark
 import com.omniplay.player.ui.theme.SurfaceElevated
 import com.omniplay.player.ui.theme.TextPrimary
@@ -137,23 +142,17 @@ import com.omniplay.player.ui.theme.TextSecondary
 import com.omniplay.player.util.FormatUtils
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import org.videolan.libvlc.LibVLC
-import org.videolan.libvlc.Media
-import org.videolan.libvlc.MediaPlayer
-import org.videolan.libvlc.interfaces.IMedia
 import org.videolan.libvlc.util.VLCVideoLayout
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
 private enum class HudMode {
-    NONE, BRIGHTNESS, VOLUME, SEEK, DOUBLE_TAP_BACK, DOUBLE_TAP_FORWARD
+    NONE, BRIGHTNESS, VOLUME, SEEK, ZOOM, DOUBLE_TAP_BACK, DOUBLE_TAP_FORWARD
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PlayerScreen(
-    mediaItem: MediaItem,
-    historyStore: PlaybackHistoryStore,
     isInPipMode: Boolean,
     onRequestPip: () -> Unit,
     onBack: () -> Unit
@@ -163,32 +162,32 @@ fun PlayerScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
     val audioManager = remember { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
-    val maxVolume = remember { audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1) }
+    val maxSysVolume = remember { audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1) }
+
+    val state by PlayerEngine.state.collectAsState()
+    val mediaItem = state.currentItem ?: return
 
     var controlsVisible by remember { mutableStateOf(true) }
     var isLocked by remember { mutableStateOf(false) }
-    var isPlaying by remember { mutableStateOf(false) }
-    var isBuffering by remember { mutableStateOf(true) }
-    var errorMessage by remember { mutableStateOf<String?>(null) }
+    var isLandscapeForced by remember { mutableStateOf(mediaItem.kind != MediaKind.AUDIO && !state.audioOnlyMode) }
 
-    var currentTimeMs by remember { mutableLongStateOf(0L) }
-    var durationMs by remember { mutableLongStateOf(mediaItem.durationMs) }
     var isSeekingSlider by remember { mutableStateOf(false) }
     var sliderPositionMs by remember { mutableFloatStateOf(0f) }
 
-    var playbackSpeed by remember { mutableFloatStateOf(1.0f) }
-    var decoderMode by remember { mutableStateOf(DecoderMode.HW) }
-    var aspectMode by remember { mutableStateOf(AspectMode.FIT) }
-    var isLandscapeForced by remember { mutableStateOf(mediaItem.kind != MediaKind.AUDIO) }
-    var audioOnlyMode by remember { mutableStateOf(mediaItem.kind == MediaKind.AUDIO) }
+    // Pinch-to-zoom & pan state
+    var pinchZoom by remember { mutableFloatStateOf(1f) }
+    var panX by remember { mutableFloatStateOf(0f) }
+    var panY by remember { mutableFloatStateOf(0f) }
 
-    var audioTracks by remember { mutableStateOf<List<TrackInfo>>(emptyList()) }
-    var subtitleTracks by remember { mutableStateOf<List<TrackInfo>>(emptyList()) }
-    var mediaInfoLines by remember { mutableStateOf<List<String>>(emptyList()) }
-
+    // Modal sheets / dialogs
     var showAudioSheet by remember { mutableStateOf(false) }
     var showSubtitleSheet by remember { mutableStateOf(false) }
     var showSpeedSheet by remember { mutableStateOf(false) }
+    var showEqSheet by remember { mutableStateOf(false) }
+    var showAspectSheet by remember { mutableStateOf(false) }
+    var showQueueSheet by remember { mutableStateOf(false) }
+    var showSleepSheet by remember { mutableStateOf(false) }
+    var showCastSheet by remember { mutableStateOf(false) }
     var showInfoDialog by remember { mutableStateOf(false) }
 
     var hudMode by remember { mutableStateOf(HudMode.NONE) }
@@ -202,157 +201,19 @@ fun PlayerScreen(
         )
     }
 
-    var currentPfd by remember { mutableStateOf<ParcelFileDescriptor?>(null) }
-    var currentMedia by remember { mutableStateOf<Media?>(null) }
-    var pendingResumeMs by remember { mutableLongStateOf(historyStore.getPosition(mediaItem.uriString)) }
-    var hasAppliedInitialResume by remember { mutableStateOf(false) }
-    var reloadKey by remember { mutableIntStateOf(0) }
-
-    val libVlc = remember {
-        val options = arrayListOf(
-            "--audio-time-stretch",
-            "--network-caching=1500",
-            "--file-caching=1000",
-            "--drop-late-frames",
-            "--skip-frames",
-            "--http-reconnect",
-            "--avcodec-fast"
-        )
-        LibVLC(context.applicationContext, options)
-    }
-
-    val mediaPlayer = remember(libVlc) { MediaPlayer(libVlc) }
-    val latestItem by rememberUpdatedState(mediaItem)
-
-    fun saveNow(posOverride: Long? = null) {
-        val pos = posOverride ?: runCatching { mediaPlayer.time }.getOrDefault(currentTimeMs)
-        val dur = runCatching { mediaPlayer.length }.getOrDefault(durationMs).coerceAtLeast(durationMs)
-        if (pos > 0L || dur > 0L) {
-            historyStore.saveProgress(latestItem, pos, dur)
-        }
-    }
-
-    fun refreshTracks() {
-        val aTracks = runCatching { mediaPlayer.audioTracks }.getOrNull()
-        val activeAudio = runCatching { mediaPlayer.audioTrack }.getOrDefault(-1)
-        audioTracks = aTracks?.map {
-            TrackInfo(
-                id = it.id,
-                name = it.name.ifBlank { "Track ${it.id}" },
-                isSelected = it.id == activeAudio
-            )
-        } ?: emptyList()
-
-        val sTracks = runCatching { mediaPlayer.spuTracks }.getOrNull()
-        val activeSub = runCatching { mediaPlayer.spuTrack }.getOrDefault(-1)
-        subtitleTracks = sTracks?.map {
-            TrackInfo(
-                id = it.id,
-                name = it.name.ifBlank { "Subtitle ${it.id}" },
-                isSelected = it.id == activeSub
-            )
-        } ?: emptyList()
-
-        val media = mediaPlayer.media
-        if (media != null) {
-            val lines = mutableListOf<String>()
-            lines.add("Format: ${latestItem.formatBadge}")
-            if (latestItem.sizeBytes > 0L) {
-                lines.add("Size: ${FormatUtils.formatSize(latestItem.sizeBytes)}")
-            }
-            lines.add("Decoder: ${decoderMode.label}")
-            runCatching {
-                for (i in 0 until media.trackCount) {
-                    when (val track = media.getTrack(i)) {
-                        is IMedia.VideoTrack -> {
-                            val fps = if (track.frameRateDen > 0) {
-                                String.format("%.2f fps", track.frameRateNum.toFloat() / track.frameRateDen.toFloat())
-                            } else ""
-                            lines.add("Video: ${track.codec ?: "Unknown"} • ${track.width}×${track.height} $fps".trim())
-                        }
-                        is IMedia.AudioTrack -> {
-                            val ch = if (track.channels > 0) "${track.channels}ch" else ""
-                            val rate = if (track.rate > 0) "${track.rate / 1000} kHz" else ""
-                            val lang = track.language?.takeIf { it.isNotBlank() } ?: ""
-                            lines.add("Audio: ${track.codec ?: "Unknown"} $ch $rate $lang".replace(Regex("\\s+"), " ").trim())
-                        }
-                        is IMedia.SubtitleTrack -> {
-                            val lang = track.language?.takeIf { it.isNotBlank() } ?: "Unknown"
-                            lines.add("Subtitle: ${track.codec ?: "Text"} ($lang)")
-                        }
-                    }
-                }
-            }
-            mediaInfoLines = lines.distinct()
-        }
-    }
-
-    fun applyAspectMode(mode: AspectMode) {
-        aspectMode = mode
-        runCatching {
-            when (mode) {
-                AspectMode.FIT -> {
-                    mediaPlayer.aspectRatio = null
-                    mediaPlayer.scale = 0f
-                    mediaPlayer.videoScale = MediaPlayer.ScaleType.SURFACE_BEST_FIT
-                }
-                AspectMode.FILL -> {
-                    mediaPlayer.aspectRatio = null
-                    mediaPlayer.scale = 0f
-                    mediaPlayer.videoScale = MediaPlayer.ScaleType.SURFACE_FILL
-                }
-                AspectMode.RATIO_16_9 -> {
-                    mediaPlayer.aspectRatio = "16:9"
-                    mediaPlayer.scale = 0f
-                    mediaPlayer.videoScale = MediaPlayer.ScaleType.SURFACE_16_9
-                }
-                AspectMode.RATIO_4_3 -> {
-                    mediaPlayer.aspectRatio = "4:3"
-                    mediaPlayer.scale = 0f
-                    mediaPlayer.videoScale = MediaPlayer.ScaleType.SURFACE_4_3
-                }
-                AspectMode.ORIGINAL -> {
-                    mediaPlayer.aspectRatio = null
-                    mediaPlayer.scale = 0f
-                    mediaPlayer.videoScale = MediaPlayer.ScaleType.SURFACE_ORIGINAL
-                }
-            }
-        }
-    }
-
-    fun seekRelative(deltaMs: Long) {
-        val dur = durationMs
-        val base = runCatching { mediaPlayer.time }.getOrDefault(currentTimeMs)
-        val target = if (dur > 0L) (base + deltaMs).coerceIn(0L, dur) else (base + deltaMs).coerceAtLeast(0L)
-        runCatching { mediaPlayer.time = target }
-        currentTimeMs = target
-        hudMode = if (deltaMs < 0) HudMode.DOUBLE_TAP_BACK else HudMode.DOUBLE_TAP_FORWARD
-        hudText = if (deltaMs < 0) "${deltaMs / 1000}s" else "+${deltaMs / 1000}s"
-        hudNonce++
-    }
-
-    // External subtitle picker
     val subtitlePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
         if (uri != null) {
             scope.launch {
-                val cachedFile = MediaScanner.copySubtitleToCache(context, uri)
-                if (cachedFile != null) {
-                    val added = runCatching {
-                        mediaPlayer.addSlave(
-                            IMedia.Slave.Type.Subtitle,
-                            Uri.fromFile(cachedFile),
-                            true
-                        )
-                    }.getOrDefault(false)
-                    if (added) {
-                        Toast.makeText(context, "Subtitle loaded", Toast.LENGTH_SHORT).show()
-                        delay(400)
-                        refreshTracks()
-                    } else {
-                        Toast.makeText(context, "Could not load subtitle", Toast.LENGTH_SHORT).show()
-                    }
+                val cached = MediaScanner.copySubtitleToCache(context, uri)
+                if (cached != null) {
+                    val ok = PlayerEngine.addExternalSubtitle(Uri.fromFile(cached))
+                    Toast.makeText(
+                        context,
+                        if (ok) "Subtitle loaded" else "Could not load subtitle",
+                        Toast.LENGTH_SHORT
+                    ).show()
                 } else {
                     Toast.makeText(context, "Failed to read subtitle file", Toast.LENGTH_SHORT).show()
                 }
@@ -360,100 +221,40 @@ fun PlayerScreen(
         }
     }
 
-    // Immersive fullscreen + keep screen on + orientation
+    // Immersive fullscreen + orientation + keep screen on
     DisposableEffect(activity, isLandscapeForced) {
         val window = activity?.window
         window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        val insetsController = window?.let { WindowCompat.getInsetsController(it, it.decorView) }
-        insetsController?.systemBarsBehavior =
-            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-        insetsController?.hide(WindowInsetsCompat.Type.systemBars())
-
+        val controller = window?.let { WindowCompat.getInsetsController(it, it.decorView) }
+        controller?.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        controller?.hide(WindowInsetsCompat.Type.systemBars())
         activity?.requestedOrientation = if (isLandscapeForced) {
             ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         } else {
             ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         }
-
-        onDispose {
-            // Keep screen on cleared when leaving player entirely
-        }
+        onDispose {}
     }
 
     DisposableEffect(Unit) {
+        PlayerEngine.startCastDiscovery(context)
         onDispose {
+            PlayerEngine.stopCastDiscovery()
             activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
             activity?.window?.let { win ->
-                val controller = WindowCompat.getInsetsController(win, win.decorView)
-                controller.show(WindowInsetsCompat.Type.systemBars())
+                WindowCompat.getInsetsController(win, win.decorView).show(WindowInsetsCompat.Type.systemBars())
             }
         }
     }
 
-    // Audio focus & headphone unplug receiver
-    DisposableEffect(mediaPlayer) {
-        var focusRequest: AudioFocusRequest? = null
-        val focusListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
-            when (focusChange) {
-                AudioManager.AUDIOFOCUS_LOSS,
-                AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
-                    if (mediaPlayer.isPlaying) mediaPlayer.pause()
-                }
-            }
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            focusRequest = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
-                .setAudioAttributes(
-                    AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_MEDIA)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
-                        .build()
-                )
-                .setOnAudioFocusChangeListener(focusListener)
-                .build()
-            audioManager.requestAudioFocus(focusRequest)
-        } else {
-            @Suppress("DEPRECATION")
-            audioManager.requestAudioFocus(
-                focusListener,
-                AudioManager.STREAM_MUSIC,
-                AudioManager.AUDIOFOCUS_GAIN
-            )
-        }
-
-        val noisyReceiver = object : BroadcastReceiver() {
-            override fun onReceive(ctx: Context?, intent: Intent?) {
-                if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) {
-                    if (mediaPlayer.isPlaying) mediaPlayer.pause()
-                }
-            }
-        }
-        ContextCompat.registerReceiver(
-            context,
-            noisyReceiver,
-            IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY),
-            ContextCompat.RECEIVER_NOT_EXPORTED
-        )
-
-        onDispose {
-            runCatching { context.unregisterReceiver(noisyReceiver) }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                focusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
-            } else {
-                @Suppress("DEPRECATION")
-                audioManager.abandonAudioFocus(focusListener)
-            }
-        }
-    }
-
-    // Lifecycle pause/resume (keep playing when entering PiP)
-    DisposableEffect(lifecycleOwner, isInPipMode) {
+    // Pause on background only if Background Play is turned OFF and not in PiP
+    DisposableEffect(lifecycleOwner, isInPipMode, state.backgroundPlayEnabled) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_STOP && !isInPipMode) {
-                saveNow()
-                runCatching {
-                    if (mediaPlayer.isPlaying) mediaPlayer.pause()
+                PlayerEngine.saveCurrentProgress()
+                if (!state.backgroundPlayEnabled && state.isPlaying) {
+                    PlayerEngine.pause()
                 }
             }
         }
@@ -461,152 +262,26 @@ fun PlayerScreen(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    // Load and play media whenever mediaItem, decoderMode, or reloadKey changes
-    LaunchedEffect(mediaItem.uriString, decoderMode, reloadKey) {
-        errorMessage = null
-        isBuffering = true
-        runCatching { mediaPlayer.stop() }
-        currentMedia?.release()
-        currentMedia = null
-        runCatching { currentPfd?.close() }
-        currentPfd = null
-
-        val uri = Uri.parse(mediaItem.uriString)
-        val createdMedia = try {
-            if (FormatUtils.isNetworkScheme(mediaItem.uriString) || uri.scheme == "file") {
-                Media(libVlc, uri)
-            } else {
-                val pfd = context.contentResolver.openFileDescriptor(uri, "r")
-                if (pfd != null) {
-                    currentPfd = pfd
-                    Media(libVlc, pfd.fileDescriptor)
-                } else {
-                    Media(libVlc, uri)
-                }
-            }
-        } catch (e: Exception) {
-            errorMessage = "Unable to open media: ${e.message ?: "Access denied or unsupported path"}"
-            isBuffering = false
-            return@LaunchedEffect
-        }
-
-        when (decoderMode) {
-            DecoderMode.HW -> createdMedia.setHWDecoderEnabled(true, false)
-            DecoderMode.HW_PLUS -> createdMedia.setHWDecoderEnabled(true, true)
-            DecoderMode.SW -> createdMedia.setHWDecoderEnabled(false, false)
-        }
-        createdMedia.addOption(":network-caching=1500")
-        createdMedia.addOption(":file-caching=1000")
-        if (audioOnlyMode) {
-            createdMedia.addOption(":no-video")
-        }
-
-        currentMedia = createdMedia
-        mediaPlayer.media = createdMedia
-        mediaPlayer.rate = playbackSpeed
-        applyAspectMode(aspectMode)
-        mediaPlayer.play()
-    }
-
-    // Attach VLC event listener
-    val mainHandler = remember { Handler(Looper.getMainLooper()) }
-    DisposableEffect(mediaPlayer) {
-        mediaPlayer.setEventListener { event ->
-            mainHandler.post {
-                when (event.type) {
-                    MediaPlayer.Event.Opening -> {
-                        isBuffering = true
-                        errorMessage = null
-                    }
-                    MediaPlayer.Event.Buffering -> {
-                        isBuffering = event.buffering < 99.5f && !isPlaying
-                    }
-                    MediaPlayer.Event.Playing -> {
-                        isPlaying = true
-                        isBuffering = false
-                        errorMessage = null
-                        val len = runCatching { mediaPlayer.length }.getOrDefault(0L)
-                        if (len > 0L) durationMs = len
-                        if (!hasAppliedInitialResume && pendingResumeMs > 2_000L && len > 0L && pendingResumeMs < len - 5_000L) {
-                            hasAppliedInitialResume = true
-                            runCatching { mediaPlayer.time = pendingResumeMs }
-                        }
-                        refreshTracks()
-                    }
-                    MediaPlayer.Event.Paused -> {
-                        isPlaying = false
-                        isBuffering = false
-                    }
-                    MediaPlayer.Event.Stopped -> {
-                        isPlaying = false
-                        isBuffering = false
-                    }
-                    MediaPlayer.Event.EndReached -> {
-                        isPlaying = false
-                        isBuffering = false
-                        if (durationMs > 0L) {
-                            saveNow(durationMs)
-                        }
-                    }
-                    MediaPlayer.Event.TimeChanged -> {
-                        if (!isSeekingSlider) {
-                            currentTimeMs = event.timeChanged.coerceAtLeast(0L)
-                        }
-                    }
-                    MediaPlayer.Event.LengthChanged -> {
-                        if (event.lengthChanged > 0L) {
-                            durationMs = event.lengthChanged
-                        }
-                    }
-                    MediaPlayer.Event.ESAdded,
-                    MediaPlayer.Event.ESDeleted,
-                    MediaPlayer.Event.ESSelected -> {
-                        refreshTracks()
-                    }
-                    MediaPlayer.Event.EncounteredError -> {
-                        isPlaying = false
-                        isBuffering = false
-                        errorMessage = if (decoderMode != DecoderMode.SW) {
-                            "Hardware decoder failed for this format. Try switching to SW (Software) decoding."
-                        } else {
-                            "Unable to play this file or stream. Check that it is accessible and valid."
-                        }
-                    }
-                }
-            }
-        }
-        onDispose {
-            mainHandler.removeCallbacksAndMessages(null)
-            saveNow()
-            mediaPlayer.setEventListener(null)
-            runCatching { mediaPlayer.stop() }
-            runCatching { mediaPlayer.detachViews() }
-            currentMedia?.release()
-            currentMedia = null
-            runCatching { currentPfd?.close() }
-            currentPfd = null
-            mediaPlayer.release()
-            libVlc.release()
-        }
-    }
-
-    // Periodic history save while playing
-    LaunchedEffect(isPlaying) {
-        while (isPlaying) {
+    // Periodic progress persistence
+    LaunchedEffect(state.isPlaying) {
+        while (state.isPlaying) {
             delay(5000)
-            saveNow()
+            PlayerEngine.saveCurrentProgress()
         }
     }
 
-    // Auto-hide controls after 4 seconds while playing
-    LaunchedEffect(controlsVisible, isPlaying, isLocked, showAudioSheet, showSubtitleSheet, showSpeedSheet, showInfoDialog) {
-        if (controlsVisible && isPlaying && !isLocked && !showAudioSheet && !showSubtitleSheet && !showSpeedSheet && !showInfoDialog) {
+    val anySheetOpen = showAudioSheet || showSubtitleSheet || showSpeedSheet || showEqSheet ||
+        showAspectSheet || showQueueSheet || showSleepSheet || showCastSheet || showInfoDialog
+
+    // Auto-hide controls after 4 seconds
+    LaunchedEffect(controlsVisible, state.isPlaying, isLocked, anySheetOpen) {
+        if (controlsVisible && state.isPlaying && !isLocked && !anySheetOpen) {
             delay(4000)
             controlsVisible = false
         }
     }
 
-    // Auto-clear HUD overlay
+    // Auto-hide HUD
     LaunchedEffect(hudNonce) {
         if (hudMode != HudMode.NONE) {
             delay(900)
@@ -614,22 +289,23 @@ fun PlayerScreen(
         }
     }
 
+    fun seekRelativeWithHud(deltaMs: Long) {
+        PlayerEngine.seekRelative(deltaMs)
+        hudMode = if (deltaMs < 0) HudMode.DOUBLE_TAP_BACK else HudMode.DOUBLE_TAP_FORWARD
+        hudText = if (deltaMs < 0) "${deltaMs / 1000}s" else "+${deltaMs / 1000}s"
+        hudNonce++
+    }
+
     BackHandler {
-        if (isLocked) {
-            controlsVisible = true
-        } else {
-            saveNow()
+        if (isLocked) controlsVisible = true
+        else {
+            PlayerEngine.saveCurrentProgress()
             onBack()
         }
     }
 
-    // Root container
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color.Black)
-    ) {
-        // LibVLC video surface (always attached so audio/video pipeline runs cleanly)
+    Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
+        // LibVLC video layout with pinch-to-zoom & pan transform
         AndroidView(
             factory = { ctx ->
                 VLCVideoLayout(ctx).apply {
@@ -640,214 +316,265 @@ fun PlayerScreen(
                     keepScreenOn = true
                 }
             },
-            update = { layout ->
-                runCatching {
-                    if (!mediaPlayer.vlcVout.areViewsAttached()) {
-                        mediaPlayer.attachViews(layout, null, true, false)
-                    }
-                }
-            },
-            onRelease = {
-                runCatching { mediaPlayer.detachViews() }
-            },
-            modifier = Modifier.fillMaxSize()
+            update = { layout -> PlayerEngine.attachVideoLayout(layout) },
+            onRelease = { layout -> PlayerEngine.detachVideoLayout(layout) },
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer(
+                    scaleX = pinchZoom,
+                    scaleY = pinchZoom,
+                    translationX = panX,
+                    translationY = panY
+                )
         )
 
-        // Audio-only visual backdrop
-        if (audioOnlyMode) {
+        // Audio-only visualizer backdrop
+        if (state.audioOnlyMode || state.activeCastName != null) {
             AudioVisualizerBackdrop(
                 title = mediaItem.title,
-                artist = mediaItem.artist,
+                artist = if (state.activeCastName != null) "Casting to ${state.activeCastName}" else mediaItem.artist,
                 formatBadge = mediaItem.formatBadge,
-                isPlaying = isPlaying
+                isPlaying = state.isPlaying
             )
         }
 
-        // Gesture capture layer (hidden during PiP)
+        // Gesture capture: Tap, Double-Tap, Pinch-to-Zoom, Pan, Brightness, Volume Boost (up to 200%), Horizontal Seek
         if (!isInPipMode) {
-            var dragMode by remember { mutableStateOf(HudMode.NONE) }
-            var dragStartPosMs by remember { mutableLongStateOf(0L) }
-            var dragTargetPosMs by remember { mutableLongStateOf(0L) }
-            var totalDragX by remember { mutableFloatStateOf(0f) }
-
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .pointerInput(isLocked) {
                         detectTapGestures(
-                            onTap = {
-                                controlsVisible = !controlsVisible
-                            },
+                            onTap = { controlsVisible = !controlsVisible },
                             onDoubleTap = { offset ->
                                 if (isLocked) return@detectTapGestures
-                                val width = size.width.toFloat().coerceAtLeast(1f)
-                                if (offset.x < width * 0.4f) {
-                                    seekRelative(-10_000L)
-                                } else if (offset.x > width * 0.6f) {
-                                    seekRelative(10_000L)
-                                } else {
-                                    if (mediaPlayer.isPlaying) mediaPlayer.pause() else mediaPlayer.play()
+                                val w = size.width.toFloat().coerceAtLeast(1f)
+                                when {
+                                    offset.x < w * 0.35f -> seekRelativeWithHud(-10_000L)
+                                    offset.x > w * 0.65f -> seekRelativeWithHud(10_000L)
+                                    else -> PlayerEngine.togglePlayPause()
                                 }
                             }
                         )
                     }
-                    .pointerInput(isLocked, durationMs) {
-                        detectDragGestures(
-                            onDragStart = { startOffset ->
-                                if (isLocked) return@detectDragGestures
-                                dragMode = HudMode.NONE
-                                totalDragX = 0f
-                                dragStartPosMs = runCatching { mediaPlayer.time }.getOrDefault(currentTimeMs)
-                                dragTargetPosMs = dragStartPosMs
-                            },
-                            onDragEnd = {
-                                if (!isLocked && dragMode == HudMode.SEEK && durationMs > 0L) {
-                                    runCatching { mediaPlayer.time = dragTargetPosMs }
-                                    currentTimeMs = dragTargetPosMs
+                    .pointerInput(isLocked, state.durationMs) {
+                        var activeDrag = HudMode.NONE
+                        var dragStartX = 0f
+                        var totalPanX = 0f
+                        var startTimeMs = 0L
+                        var targetTimeMs = 0L
+                        var smoothBoost = state.equalizer.volumeBoostPercent.toFloat()
+
+                        detectTransformGestures(panZoomLock = false) { centroid, pan, zoom, _ ->
+                            if (isLocked) return@detectTransformGestures
+                            val w = size.width.toFloat().coerceAtLeast(1f)
+                            val h = size.height.toFloat().coerceAtLeast(1f)
+
+                            // Multi-touch pinch-to-zoom
+                            if (abs(zoom - 1f) > 0.015f) {
+                                activeDrag = HudMode.ZOOM
+                                val nextZoom = (pinchZoom * zoom).coerceIn(1f, 5f)
+                                pinchZoom = nextZoom
+                                if (nextZoom <= 1.02f) {
+                                    pinchZoom = 1f
+                                    panX = 0f
+                                    panY = 0f
+                                } else {
+                                    val maxX = (w * (nextZoom - 1f)) / 2f
+                                    val maxY = (h * (nextZoom - 1f)) / 2f
+                                    panX = (panX + pan.x).coerceIn(-maxX, maxX)
+                                    panY = (panY + pan.y).coerceIn(-maxY, maxY)
                                 }
-                                dragMode = HudMode.NONE
-                            },
-                            onDragCancel = { dragMode = HudMode.NONE },
-                            onDrag = { change, dragAmount ->
-                                if (isLocked) return@detectDragGestures
-                                change.consume()
-                                val w = size.width.toFloat().coerceAtLeast(1f)
-                                val h = size.height.toFloat().coerceAtLeast(1f)
-                                if (dragMode == HudMode.NONE) {
-                                    dragMode = if (abs(dragAmount.x) > abs(dragAmount.y) * 1.2f && durationMs > 0L) {
-                                        HudMode.SEEK
-                                    } else if (change.position.x < w / 2f) {
-                                        HudMode.BRIGHTNESS
-                                    } else {
-                                        HudMode.VOLUME
-                                    }
+                                hudMode = HudMode.ZOOM
+                                hudText = "Zoom ${String.format("%.1fx", pinchZoom)}"
+                                hudValue = (pinchZoom - 1f) / 4f
+                                hudNonce++
+                                return@detectTransformGestures
+                            }
+
+                            // Pan when already zoomed in
+                            if (pinchZoom > 1.05f && (abs(pan.x) > 1f || abs(pan.y) > 1f)) {
+                                val maxX = (w * (pinchZoom - 1f)) / 2f
+                                val maxY = (h * (pinchZoom - 1f)) / 2f
+                                panX = (panX + pan.x).coerceIn(-maxX, maxX)
+                                panY = (panY + pan.y).coerceIn(-maxY, maxY)
+                                return@detectTransformGestures
+                            }
+
+                            // Ignore tiny movement
+                            if (abs(pan.x) < 2f && abs(pan.y) < 2f) {
+                                if (activeDrag == HudMode.SEEK && state.durationMs > 0L) {
+                                    PlayerEngine.seekTo(targetTimeMs)
                                 }
-                                when (dragMode) {
-                                    HudMode.BRIGHTNESS -> {
-                                        val delta = -dragAmount.y / (h * 0.65f)
-                                        brightness = (brightness + delta).coerceIn(0.02f, 1f)
-                                        activity?.window?.attributes = activity?.window?.attributes?.apply {
-                                            screenBrightness = brightness
-                                        }
-                                        hudMode = HudMode.BRIGHTNESS
-                                        hudValue = brightness
-                                        hudText = "${(brightness * 100).roundToInt()}%"
-                                        hudNonce++
-                                    }
-                                    HudMode.VOLUME -> {
-                                        val curVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat()
-                                        val delta = (-dragAmount.y / (h * 0.65f)) * maxVolume
-                                        val next = (curVol + delta).coerceIn(0f, maxVolume.toFloat())
-                                        // Only apply integer step when changed or store smooth value
-                                        val ratio = next / maxVolume
-                                        audioManager.setStreamVolume(
-                                            AudioManager.STREAM_MUSIC,
-                                            next.roundToInt().coerceIn(0, maxVolume),
-                                            0
-                                        )
-                                        hudMode = HudMode.VOLUME
-                                        hudValue = ratio
-                                        hudText = "${(ratio * 100).roundToInt()}%"
-                                        hudNonce++
-                                    }
-                                    HudMode.SEEK -> {
-                                        totalDragX += dragAmount.x
-                                        val seekRangeMs = (durationMs.coerceAtMost(180_000L)).coerceAtLeast(30_000L)
-                                        val deltaMs = ((totalDragX / w) * seekRangeMs).toLong()
-                                        dragTargetPosMs = (dragStartPosMs + deltaMs).coerceIn(0L, durationMs)
-                                        val diffSec = (dragTargetPosMs - dragStartPosMs) / 1000L
-                                        val sign = if (diffSec >= 0) "+" else ""
-                                        hudMode = HudMode.SEEK
-                                        hudText = "${FormatUtils.formatDuration(dragTargetPosMs)}  ($sign${diffSec}s)"
-                                        hudNonce++
-                                    }
-                                    else -> Unit
+                                activeDrag = HudMode.NONE
+                                totalPanX = 0f
+                                return@detectTransformGestures
+                            }
+
+                            if (activeDrag == HudMode.NONE) {
+                                dragStartX = centroid.x
+                                totalPanX = 0f
+                                startTimeMs = state.currentTimeMs
+                                targetTimeMs = startTimeMs
+                                smoothBoost = state.equalizer.volumeBoostPercent.toFloat()
+                                activeDrag = if (abs(pan.x) > abs(pan.y) * 1.4f && state.durationMs > 0L) {
+                                    HudMode.SEEK
+                                } else if (dragStartX < w / 2f) {
+                                    HudMode.BRIGHTNESS
+                                } else {
+                                    HudMode.VOLUME
                                 }
                             }
-                        )
+
+                            when (activeDrag) {
+                                HudMode.BRIGHTNESS -> {
+                                    val delta = -pan.y / (h * 0.65f)
+                                    brightness = (brightness + delta).coerceIn(0.02f, 1f)
+                                    activity?.window?.attributes = activity?.window?.attributes?.apply {
+                                        screenBrightness = brightness
+                                    }
+                                    hudMode = HudMode.BRIGHTNESS
+                                    hudValue = brightness
+                                    hudText = "${(brightness * 100).roundToInt()}%"
+                                    hudNonce++
+                                }
+                                HudMode.VOLUME -> {
+                                    val curSys = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+                                    val deltaPct = (-pan.y / (h * 0.55f)) * 200f
+                                    if (curSys < maxSysVolume && deltaPct > 0f && smoothBoost <= 100f) {
+                                        val nextSys = (curSys + (deltaPct / 10f).roundToInt().coerceAtLeast(1)).coerceIn(0, maxSysVolume)
+                                        audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, nextSys, 0)
+                                        val ratio = nextSys.toFloat() / maxSysVolume.toFloat()
+                                        hudValue = ratio * 0.5f
+                                        hudText = "${(ratio * 100).roundToInt()}%"
+                                    } else {
+                                        smoothBoost = (smoothBoost + deltaPct).coerceIn(0f, 200f)
+                                        if (smoothBoost < 100f && deltaPct < 0f && curSys > 0) {
+                                            val nextSys = (curSys + (deltaPct / 10f).roundToInt().coerceAtMost(-1)).coerceIn(0, maxSysVolume)
+                                            audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, nextSys, 0)
+                                            smoothBoost = 100f
+                                            val ratio = nextSys.toFloat() / maxSysVolume.toFloat()
+                                            hudValue = ratio * 0.5f
+                                            hudText = "${(ratio * 100).roundToInt()}%"
+                                        } else {
+                                            PlayerEngine.setVolumeBoost(smoothBoost.roundToInt())
+                                            hudValue = (smoothBoost / 200f).coerceIn(0f, 1f)
+                                            hudText = if (smoothBoost > 100f) "${smoothBoost.roundToInt()}% BOOST" else "${smoothBoost.roundToInt()}%"
+                                        }
+                                    }
+                                    hudMode = HudMode.VOLUME
+                                    hudNonce++
+                                }
+                                HudMode.SEEK -> {
+                                    totalPanX += pan.x
+                                    val range = state.durationMs.coerceAtMost(180_000L).coerceAtLeast(30_000L)
+                                    val deltaMs = ((totalPanX / w) * range).toLong()
+                                    targetTimeMs = (startTimeMs + deltaMs).coerceIn(0L, state.durationMs)
+                                    PlayerEngine.seekTo(targetTimeMs)
+                                    val diffSec = (targetTimeMs - startTimeMs) / 1000L
+                                    val sign = if (diffSec >= 0) "+" else ""
+                                    hudMode = HudMode.SEEK
+                                    hudText = "${FormatUtils.formatDuration(targetTimeMs)} ($sign${diffSec}s)"
+                                    hudNonce++
+                                }
+                                else -> Unit
+                            }
+                        }
                     }
             )
         }
 
-        // Gesture HUD indicator
+        // Gesture HUD
         AnimatedVisibility(
             visible = !isInPipMode && hudMode != HudMode.NONE,
-            enter = fadeIn(tween(120)),
+            enter = fadeIn(tween(110)),
             exit = fadeOut(tween(220)),
             modifier = Modifier.align(Alignment.Center)
         ) {
             GestureHud(mode = hudMode, value = hudValue, text = hudText)
         }
 
-        // Buffering indicator
-        if (isBuffering && errorMessage == null && !isInPipMode) {
+        // Buffering spinner
+        if (state.isBuffering && state.errorMessage == null && !isInPipMode) {
             CircularProgressIndicator(
                 color = ElectricCyan,
                 strokeWidth = 3.dp,
-                modifier = Modifier
-                    .size(52.dp)
-                    .align(Alignment.Center)
+                modifier = Modifier.size(52.dp).align(Alignment.Center)
             )
         }
 
-        // Error overlay with quick SW fallback button
-        if (errorMessage != null && !isInPipMode) {
+        // Active status pills (Pinch Zoom reset / A-B loop / Sleep Timer)
+        if (!isInPipMode && !isLocked && (pinchZoom > 1.05f || state.loopAMs != null || state.sleepRemainingSec != null || state.sleepEndOfTrack)) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .safeDrawingPadding()
+                    .padding(top = 60.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (pinchZoom > 1.05f) {
+                    StatusPill(
+                        text = "Zoom ${String.format("%.1fx", pinchZoom)} ✕",
+                        color = ElectricCyan,
+                        onClick = { pinchZoom = 1f; panX = 0f; panY = 0f }
+                    )
+                }
+                if (state.loopAMs != null) {
+                    val label = if (state.loopBMs != null) {
+                        "Loop ${FormatUtils.formatDuration(state.loopAMs!!)}–${FormatUtils.formatDuration(state.loopBMs!!)} ✕"
+                    } else {
+                        "A: ${FormatUtils.formatDuration(state.loopAMs!!)} (Tap B)"
+                    }
+                    StatusPill(
+                        text = label,
+                        color = IndigoAccent,
+                        onClick = { PlayerEngine.clearAbLoop() }
+                    )
+                }
+                if (state.sleepRemainingSec != null) {
+                    StatusPill(
+                        text = "Sleep ${FormatUtils.formatDuration(state.sleepRemainingSec!! * 1000L)} ✕",
+                        color = SuccessMint,
+                        onClick = { PlayerEngine.clearSleepTimer() }
+                    )
+                } else if (state.sleepEndOfTrack) {
+                    StatusPill(
+                        text = "Sleep: End of track ✕",
+                        color = SuccessMint,
+                        onClick = { PlayerEngine.clearSleepTimer() }
+                    )
+                }
+            }
+        }
+
+        // Error Overlay
+        if (state.errorMessage != null && !isInPipMode) {
             Surface(
                 color = SurfaceDark.copy(alpha = 0.94f),
                 shape = RoundedCornerShape(20.dp),
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .padding(horizontal = 32.dp)
+                modifier = Modifier.align(Alignment.Center).padding(horizontal = 32.dp)
             ) {
-                Column(
-                    modifier = Modifier.padding(24.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.ErrorOutline,
-                        contentDescription = null,
-                        tint = ErrorCoral,
-                        modifier = Modifier.size(44.dp)
-                    )
+                Column(modifier = Modifier.padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Icon(Icons.Rounded.ErrorOutline, contentDescription = null, tint = ErrorCoral, modifier = Modifier.size(44.dp))
                     Spacer(Modifier.height(12.dp))
-                    Text(
-                        text = errorMessage ?: "",
-                        color = TextPrimary,
-                        fontSize = 14.sp,
-                        textAlign = TextAlign.Center
-                    )
+                    Text(state.errorMessage ?: "", color = TextPrimary, fontSize = 14.sp, textAlign = TextAlign.Center)
                     Spacer(Modifier.height(16.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        if (decoderMode != DecoderMode.SW) {
+                        if (state.decoderMode != DecoderMode.SW) {
                             Surface(
                                 color = ElectricCyan,
                                 shape = RoundedCornerShape(10.dp),
-                                modifier = Modifier.clickable {
-                                    decoderMode = DecoderMode.SW
-                                    reloadKey++
-                                }
+                                modifier = Modifier.clickable { PlayerEngine.setDecoderMode(context, DecoderMode.SW) }
                             ) {
-                                Text(
-                                    text = "Try SW Decoder",
-                                    color = Color(0xFF04131E),
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 13.sp,
-                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
-                                )
+                                Text("Try SW Decoder", color = Color(0xFF04131E), fontWeight = FontWeight.Bold, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp))
                             }
                         }
                         Surface(
                             color = SurfaceElevated,
                             shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier.clickable { reloadKey++ }
+                            modifier = Modifier.clickable { PlayerEngine.reloadCurrent(context) }
                         ) {
-                            Text(
-                                text = "Retry",
-                                color = TextPrimary,
-                                fontWeight = FontWeight.SemiBold,
-                                fontSize = 13.sp,
-                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
-                            )
+                            Text("Retry", color = TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp))
                         }
                     }
                 }
@@ -860,26 +587,15 @@ fun PlayerScreen(
                 visible = controlsVisible,
                 enter = fadeIn(),
                 exit = fadeOut(),
-                modifier = Modifier
-                    .align(Alignment.CenterStart)
-                    .safeDrawingPadding()
-                    .padding(start = 24.dp)
+                modifier = Modifier.align(Alignment.CenterStart).safeDrawingPadding().padding(start = 24.dp)
             ) {
                 Surface(
                     color = Color.Black.copy(alpha = 0.65f),
                     shape = CircleShape,
                     modifier = Modifier.clickable { isLocked = false }
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.LockOpen,
-                            contentDescription = "Unlock",
-                            tint = ElectricCyan,
-                            modifier = Modifier.size(20.dp)
-                        )
+                    Row(modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Rounded.LockOpen, contentDescription = "Unlock", tint = ElectricCyan, modifier = Modifier.size(20.dp))
                         Spacer(Modifier.width(6.dp))
                         Text("Unlock", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                     }
@@ -887,7 +603,7 @@ fun PlayerScreen(
             }
         }
 
-        // Main Player Controls Overlay
+        // Main Controls Overlay
         AnimatedVisibility(
             visible = controlsVisible && !isLocked && !isInPipMode,
             enter = fadeIn(tween(180)),
@@ -900,10 +616,10 @@ fun PlayerScreen(
                     .background(
                         Brush.verticalGradient(
                             colorStops = arrayOf(
-                                0.0f to Color.Black.copy(alpha = 0.78f),
+                                0.0f to Color.Black.copy(alpha = 0.80f),
                                 0.28f to Color.Transparent,
-                                0.65f to Color.Transparent,
-                                1.0f to Color.Black.copy(alpha = 0.86f)
+                                0.62f to Color.Transparent,
+                                1.0f to Color.Black.copy(alpha = 0.88f)
                             )
                         )
                     )
@@ -911,309 +627,257 @@ fun PlayerScreen(
             ) {
                 // Top Bar
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .align(Alignment.TopCenter)
-                        .padding(horizontal = 8.dp, vertical = 8.dp),
+                    modifier = Modifier.fillMaxWidth().align(Alignment.TopCenter).padding(horizontal = 6.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     IconButton(onClick = {
-                        saveNow()
+                        PlayerEngine.saveCurrentProgress()
                         onBack()
                     }) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                            contentDescription = "Back",
-                            tint = Color.White
-                        )
+                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = Color.White)
                     }
                     Column(modifier = Modifier.weight(1f)) {
+                        Text(mediaItem.title, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(
-                            text = mediaItem.title,
-                            color = Color.White,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = "${mediaItem.formatBadge} • ${decoderMode.label} Decoding",
+                            buildString {
+                                append("${mediaItem.formatBadge} • ${state.decoderMode.label}")
+                                if (state.queue.size > 1) append(" • ${state.currentIndex + 1}/${state.queue.size}")
+                                if (state.equalizer.volumeBoostPercent > 100) append(" • ${state.equalizer.volumeBoostPercent}%")
+                            },
                             color = ElectricCyan.copy(alpha = 0.9f),
-                            fontSize = 11.sp,
+                            fontSize = 10.sp,
                             fontWeight = FontWeight.Medium
                         )
                     }
-                    // Decoder switcher pill (HW -> HW+ -> SW)
+                    // Decoder pill (HW -> HW+ -> SW)
                     Surface(
-                        color = SurfaceElevated.copy(alpha = 0.8f),
+                        color = SurfaceElevated.copy(alpha = 0.85f),
                         shape = RoundedCornerShape(8.dp),
                         modifier = Modifier
-                            .padding(horizontal = 4.dp)
+                            .padding(horizontal = 2.dp)
                             .clickable {
-                                val next = when (decoderMode) {
+                                val next = when (state.decoderMode) {
                                     DecoderMode.HW -> DecoderMode.HW_PLUS
                                     DecoderMode.HW_PLUS -> DecoderMode.SW
                                     DecoderMode.SW -> DecoderMode.HW
                                 }
-                                pendingResumeMs = runCatching { mediaPlayer.time }.getOrDefault(currentTimeMs)
-                                hasAppliedInitialResume = false
-                                decoderMode = next
+                                PlayerEngine.setDecoderMode(context, next)
                                 Toast.makeText(context, "Decoder: ${next.label}", Toast.LENGTH_SHORT).show()
                             }
                     ) {
-                        Text(
-                            text = decoderMode.label,
-                            color = ElectricCyan,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                        Text(state.decoderMode.label, color = ElectricCyan, fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp))
+                    }
+                    IconButton(onClick = { PlayerEngine.startCastDiscovery(context); showCastSheet = true }) {
+                        Icon(
+                            Icons.Rounded.Cast,
+                            contentDescription = "Cast",
+                            tint = if (state.activeCastName != null) SuccessMint else Color.White
                         )
                     }
-                    IconButton(onClick = {
-                        refreshTracks()
-                        showInfoDialog = true
-                    }) {
-                        Icon(Icons.Rounded.Info, contentDescription = "Media info", tint = Color.White)
+                    IconButton(onClick = { PlayerEngine.refreshTracks(); showInfoDialog = true }) {
+                        Icon(Icons.Rounded.Info, contentDescription = "Info", tint = Color.White)
                     }
                     IconButton(onClick = { isLocked = true }) {
-                        Icon(Icons.Rounded.Lock, contentDescription = "Lock screen", tint = Color.White)
+                        Icon(Icons.Rounded.Lock, contentDescription = "Lock", tint = Color.White)
                     }
                 }
 
-                // Center Play / Seek controls
+                // Center Transport Controls: Prev, -10s, Play/Pause, +10s, Next
                 Row(
                     modifier = Modifier.align(Alignment.Center),
-                    horizontalArrangement = Arrangement.spacedBy(32.dp),
+                    horizontalArrangement = Arrangement.spacedBy(18.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    if (state.queue.size > 1) {
+                        Surface(
+                            color = Color.Black.copy(alpha = 0.45f),
+                            shape = CircleShape,
+                            modifier = Modifier.size(46.dp).clickable { PlayerEngine.playPrevious(context) }
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(Icons.Rounded.SkipPrevious, contentDescription = "Previous", tint = Color.White, modifier = Modifier.size(26.dp))
+                            }
+                        }
+                    }
                     Surface(
                         color = Color.Black.copy(alpha = 0.45f),
                         shape = CircleShape,
-                        modifier = Modifier
-                            .size(56.dp)
-                            .clickable { seekRelative(-10_000L) }
+                        modifier = Modifier.size(50.dp).clickable { seekRelativeWithHud(-10_000L) }
                     ) {
                         Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Rounded.Replay10,
-                                contentDescription = "Back 10s",
-                                tint = Color.White,
-                                modifier = Modifier.size(30.dp)
-                            )
+                            Icon(Icons.Rounded.Replay10, contentDescription = "-10s", tint = Color.White, modifier = Modifier.size(26.dp))
                         }
                     }
-
                     Surface(
                         color = ElectricCyan,
                         shape = CircleShape,
-                        modifier = Modifier
-                            .size(72.dp)
-                            .clickable {
-                                if (mediaPlayer.isPlaying) {
-                                    mediaPlayer.pause()
-                                } else {
-                                    mediaPlayer.play()
-                                }
-                            }
+                        modifier = Modifier.size(68.dp).clickable { PlayerEngine.togglePlayPause() }
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
-                                imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                contentDescription = if (isPlaying) "Pause" else "Play",
+                                imageVector = if (state.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                contentDescription = "Play/Pause",
                                 tint = Color(0xFF04131E),
-                                modifier = Modifier.size(40.dp)
+                                modifier = Modifier.size(38.dp)
                             )
                         }
                     }
-
                     Surface(
                         color = Color.Black.copy(alpha = 0.45f),
                         shape = CircleShape,
-                        modifier = Modifier
-                            .size(56.dp)
-                            .clickable { seekRelative(10_000L) }
+                        modifier = Modifier.size(50.dp).clickable { seekRelativeWithHud(10_000L) }
                     ) {
                         Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Rounded.Forward10,
-                                contentDescription = "Forward 10s",
-                                tint = Color.White,
-                                modifier = Modifier.size(30.dp)
-                            )
+                            Icon(Icons.Rounded.Forward10, contentDescription = "+10s", tint = Color.White, modifier = Modifier.size(26.dp))
+                        }
+                    }
+                    if (state.queue.size > 1) {
+                        Surface(
+                            color = Color.Black.copy(alpha = 0.45f),
+                            shape = CircleShape,
+                            modifier = Modifier.size(46.dp).clickable { PlayerEngine.playNext(context) }
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(Icons.Rounded.SkipNext, contentDescription = "Next", tint = Color.White, modifier = Modifier.size(26.dp))
+                            }
                         }
                     }
                 }
 
-                // Bottom Controls Bar
+                // Bottom Bar: Seekbar + Scrollable Action Strip
                 Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .align(Alignment.BottomCenter)
-                        .padding(horizontal = 16.dp, vertical = 10.dp)
+                    modifier = Modifier.fillMaxWidth().align(Alignment.BottomCenter).padding(horizontal = 14.dp, vertical = 8.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        val displayPos = if (isSeekingSlider) sliderPositionMs.toLong() else currentTimeMs
-                        Text(
-                            text = FormatUtils.formatDuration(displayPos),
-                            color = Color.White,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium
-                        )
+                    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        val displayPos = if (isSeekingSlider) sliderPositionMs.toLong() else state.currentTimeMs
+                        Text(FormatUtils.formatDuration(displayPos), color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                         Slider(
-                            value = if (durationMs > 0L) {
-                                displayPos.toFloat().coerceIn(0f, durationMs.toFloat())
-                            } else 0f,
-                            onValueChange = { value ->
-                                isSeekingSlider = true
-                                sliderPositionMs = value
-                            },
+                            value = if (state.durationMs > 0L) displayPos.toFloat().coerceIn(0f, state.durationMs.toFloat()) else 0f,
+                            onValueChange = { v -> isSeekingSlider = true; sliderPositionMs = v },
                             onValueChangeFinished = {
-                                if (durationMs > 0L) {
-                                    runCatching { mediaPlayer.time = sliderPositionMs.toLong() }
-                                    currentTimeMs = sliderPositionMs.toLong()
-                                }
+                                if (state.durationMs > 0L) PlayerEngine.seekTo(sliderPositionMs.toLong())
                                 isSeekingSlider = false
                             },
-                            valueRange = 0f..(durationMs.coerceAtLeast(1L).toFloat()),
+                            valueRange = 0f..(state.durationMs.coerceAtLeast(1L).toFloat()),
                             colors = SliderDefaults.colors(
                                 thumbColor = ElectricCyan,
                                 activeTrackColor = ElectricCyan,
                                 inactiveTrackColor = Color.White.copy(alpha = 0.25f)
                             ),
-                            modifier = Modifier
-                                .weight(1f)
-                                .padding(horizontal = 8.dp)
+                            modifier = Modifier.weight(1f).padding(horizontal = 8.dp)
                         )
-                        Text(
-                            text = if (durationMs > 0L) FormatUtils.formatDuration(durationMs) else "LIVE",
-                            color = TextSecondary,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium
-                        )
+                        Text(if (state.durationMs > 0L) FormatUtils.formatDuration(state.durationMs) else "LIVE", color = TextSecondary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                     }
 
+                    // Horizontally scrollable rich controls row
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(top = 2.dp),
-                        horizontalArrangement = Arrangement.SpaceEvenly,
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        ControlChipButton(
-                            icon = Icons.Rounded.Audiotrack,
-                            label = "Audio",
-                            onClick = {
-                                refreshTracks()
-                                showAudioSheet = true
-                            }
-                        )
-                        ControlChipButton(
-                            icon = Icons.Rounded.Subtitles,
-                            label = "Subs",
-                            onClick = {
-                                refreshTracks()
-                                showSubtitleSheet = true
-                            }
-                        )
-                        ControlChipButton(
-                            icon = Icons.Rounded.Speed,
-                            label = "${playbackSpeed}x",
-                            onClick = { showSpeedSheet = true }
-                        )
-                        if (!audioOnlyMode) {
-                            ControlChipButton(
-                                icon = Icons.Rounded.AspectRatio,
-                                label = aspectMode.label,
-                                onClick = {
-                                    val modes = AspectMode.entries
-                                    val next = modes[(modes.indexOf(aspectMode) + 1) % modes.size]
-                                    applyAspectMode(next)
-                                    Toast.makeText(context, "Aspect: ${next.label}", Toast.LENGTH_SHORT).show()
-                                }
-                            )
-                            ControlChipButton(
-                                icon = Icons.Rounded.ScreenRotation,
-                                label = "Rotate",
-                                onClick = { isLandscapeForced = !isLandscapeForced }
-                            )
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                                ControlChipButton(
-                                    icon = Icons.Rounded.PictureInPictureAlt,
-                                    label = "PiP",
-                                    onClick = onRequestPip
-                                )
-                            }
+                        ControlChipButton(Icons.Rounded.Shuffle, "Shuffle", active = state.shuffleEnabled) {
+                            PlayerEngine.toggleShuffle()
+                            Toast.makeText(context, if (PlayerEngine.state.value.shuffleEnabled) "Shuffle ON" else "Shuffle OFF", Toast.LENGTH_SHORT).show()
                         }
                         ControlChipButton(
-                            icon = Icons.Rounded.MusicNote,
-                            label = if (audioOnlyMode) "Video" else "Audio Only",
-                            onClick = {
-                                pendingResumeMs = runCatching { mediaPlayer.time }.getOrDefault(currentTimeMs)
-                                hasAppliedInitialResume = false
-                                audioOnlyMode = !audioOnlyMode
-                                reloadKey++
+                            if (state.repeatMode == RepeatMode.ONE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
+                            "Repeat: ${state.repeatMode.label}",
+                            active = state.repeatMode != RepeatMode.OFF
+                        ) { PlayerEngine.cycleRepeatMode() }
+                        ControlChipButton(Icons.AutoMirrored.Rounded.QueueMusic, "Queue (${state.queue.size})") {
+                            showQueueSheet = true
+                        }
+                        ControlChipButton(Icons.Rounded.Equalizer, "EQ & Boost", active = state.equalizer.enabled || state.equalizer.volumeBoostPercent > 100) {
+                            showEqSheet = true
+                        }
+                        ControlChipButton(Icons.Rounded.AspectRatio, state.aspectMode.label, active = state.aspectMode != com.omniplay.player.model.AspectMode.FIT) {
+                            showAspectSheet = true
+                        }
+                        ControlChipButton(Icons.Rounded.Audiotrack, "Audio") {
+                            PlayerEngine.refreshTracks(); showAudioSheet = true
+                        }
+                        ControlChipButton(Icons.Rounded.Subtitles, "Subs") {
+                            PlayerEngine.refreshTracks(); showSubtitleSheet = true
+                        }
+                        ControlChipButton(Icons.Rounded.Speed, "${state.playbackSpeed}x", active = state.playbackSpeed != 1.0f) {
+                            showSpeedSheet = true
+                        }
+                        val abLabel = when {
+                            state.loopAMs == null -> "Set A"
+                            state.loopBMs == null -> "Set B"
+                            else -> "Clear A-B"
+                        }
+                        ControlChipButton(Icons.Rounded.Loop, abLabel, active = state.loopAMs != null) {
+                            when {
+                                state.loopAMs == null -> PlayerEngine.setLoopA()
+                                state.loopBMs == null -> PlayerEngine.setLoopB()
+                                else -> PlayerEngine.clearAbLoop()
                             }
-                        )
+                        }
+                        ControlChipButton(Icons.Rounded.Timer, "Sleep", active = state.sleepRemainingSec != null || state.sleepEndOfTrack) {
+                            showSleepSheet = true
+                        }
+                        ControlChipButton(Icons.Rounded.Headphones, "BG Play", active = state.backgroundPlayEnabled) {
+                            PlayerEngine.setBackgroundPlayEnabled(!state.backgroundPlayEnabled)
+                            Toast.makeText(
+                                context,
+                                if (!state.backgroundPlayEnabled) "Background play ON (keeps playing when minimized)" else "Background play OFF",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                        if (!state.audioOnlyMode) {
+                            ControlChipButton(Icons.Rounded.ScreenRotation, "Rotate") { isLandscapeForced = !isLandscapeForced }
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                ControlChipButton(Icons.Rounded.PictureInPictureAlt, "PiP") { onRequestPip() }
+                            }
+                        }
+                        ControlChipButton(Icons.Rounded.MusicNote, if (state.audioOnlyMode) "Video" else "Audio Only", active = state.audioOnlyMode) {
+                            PlayerEngine.setAudioOnlyMode(context, !state.audioOnlyMode)
+                        }
                     }
                 }
             }
         }
     }
 
-    // Audio Track Picker Sheet
+    // Bottom Sheets & Dialogs
+    if (showEqSheet) EqualizerBoostSheet(state.equalizer) { showEqSheet = false }
+    if (showAspectSheet) AspectRatioSheet(
+        aspectMode = state.aspectMode,
+        customWidth = state.customAspectWidth,
+        customHeight = state.customAspectHeight,
+        scalePercent = state.customScalePercent,
+        onResetPinchZoom = { pinchZoom = 1f; panX = 0f; panY = 0f },
+        onDismiss = { showAspectSheet = false }
+    )
+    if (showQueueSheet) QueueBottomSheet(state.queue, state.currentIndex, state.shuffleEnabled, state.repeatMode) { showQueueSheet = false }
+    if (showSleepSheet) SleepTimerSheet(state.sleepRemainingSec, state.sleepEndOfTrack) { showSleepSheet = false }
+    if (showCastSheet) CastBottomSheet(state.castDevices, state.activeCastName) { showCastSheet = false }
+
     if (showAudioSheet) {
-        ModalBottomSheet(
-            onDismissRequest = { showAudioSheet = false },
-            containerColor = SurfaceDark
-        ) {
-            Text(
-                text = "Audio Tracks",
-                color = TextPrimary,
-                fontSize = 18.sp,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)
-            )
+        ModalBottomSheet(onDismissRequest = { showAudioSheet = false }, containerColor = SurfaceDark) {
+            Text("Audio Tracks", color = TextPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp))
             HorizontalDivider(color = OutlineSubtle)
-            if (audioTracks.isEmpty()) {
-                Text(
-                    text = "No selectable audio tracks reported yet.",
-                    color = TextSecondary,
-                    modifier = Modifier.padding(20.dp)
-                )
+            if (state.audioTracks.isEmpty()) {
+                Text("No selectable audio tracks reported yet.", color = TextSecondary, modifier = Modifier.padding(20.dp))
             } else {
                 LazyColumn(modifier = Modifier.padding(bottom = 24.dp)) {
-                    items(audioTracks) { track ->
-                        TrackRow(
-                            name = track.name,
-                            selected = track.isSelected,
-                            onClick = {
-                                runCatching { mediaPlayer.setAudioTrack(track.id) }
-                                refreshTracks()
-                                showAudioSheet = false
-                            }
-                        )
+                    items(state.audioTracks) { track ->
+                        TrackRow(track.name, track.isSelected) {
+                            PlayerEngine.setAudioTrack(track.id)
+                            showAudioSheet = false
+                        }
                     }
                 }
             }
         }
     }
 
-    // Subtitle Picker Sheet
     if (showSubtitleSheet) {
-        ModalBottomSheet(
-            onDismissRequest = { showSubtitleSheet = false },
-            containerColor = SurfaceDark
-        ) {
-            Text(
-                text = "Subtitles",
-                color = TextPrimary,
-                fontSize = 18.sp,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)
-            )
+        ModalBottomSheet(onDismissRequest = { showSubtitleSheet = false }, containerColor = SurfaceDark) {
+            Text("Subtitles", color = TextPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp))
             HorizontalDivider(color = OutlineSubtle)
             Row(
                 modifier = Modifier
@@ -1225,11 +889,7 @@ fun PlayerScreen(
                     .padding(horizontal = 20.dp, vertical = 14.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.UploadFile,
-                    contentDescription = null,
-                    tint = ElectricCyan
-                )
+                Icon(Icons.Rounded.UploadFile, contentDescription = null, tint = ElectricCyan)
                 Spacer(Modifier.width(12.dp))
                 Column {
                     Text("Load External Subtitle", color = ElectricCyan, fontWeight = FontWeight.SemiBold)
@@ -1239,93 +899,68 @@ fun PlayerScreen(
             HorizontalDivider(color = OutlineSubtle)
             LazyColumn(modifier = Modifier.padding(bottom = 24.dp)) {
                 item {
-                    TrackRow(
-                        name = "Disable Subtitles",
-                        selected = subtitleTracks.none { it.isSelected && it.id != -1 },
-                        onClick = {
-                            runCatching { mediaPlayer.setSpuTrack(-1) }
-                            refreshTracks()
-                            showSubtitleSheet = false
-                        }
-                    )
+                    TrackRow("Disable Subtitles", state.subtitleTracks.none { it.isSelected && it.id != -1 }) {
+                        PlayerEngine.setSubtitleTrack(-1)
+                        showSubtitleSheet = false
+                    }
                 }
-                items(subtitleTracks.filter { it.id != -1 }) { track ->
-                    TrackRow(
-                        name = track.name,
-                        selected = track.isSelected,
-                        onClick = {
-                            runCatching { mediaPlayer.setSpuTrack(track.id) }
-                            refreshTracks()
-                            showSubtitleSheet = false
-                        }
-                    )
+                items(state.subtitleTracks.filter { it.id != -1 }) { track ->
+                    TrackRow(track.name, track.isSelected) {
+                        PlayerEngine.setSubtitleTrack(track.id)
+                        showSubtitleSheet = false
+                    }
                 }
             }
         }
     }
 
-    // Playback Speed Picker Sheet
     if (showSpeedSheet) {
         val speeds = listOf(0.25f, 0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f, 2.5f, 3.0f)
-        ModalBottomSheet(
-            onDismissRequest = { showSpeedSheet = false },
-            containerColor = SurfaceDark
-        ) {
-            Text(
-                text = "Playback Speed",
-                color = TextPrimary,
-                fontSize = 18.sp,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)
-            )
+        ModalBottomSheet(onDismissRequest = { showSpeedSheet = false }, containerColor = SurfaceDark) {
+            Text("Playback Speed", color = TextPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp))
             HorizontalDivider(color = OutlineSubtle)
             LazyColumn(modifier = Modifier.padding(bottom = 24.dp)) {
                 items(speeds) { speed ->
-                    TrackRow(
-                        name = if (speed == 1.0f) "1.0x (Normal)" else "${speed}x",
-                        selected = playbackSpeed == speed,
-                        onClick = {
-                            playbackSpeed = speed
-                            runCatching { mediaPlayer.rate = speed }
-                            showSpeedSheet = false
-                        }
-                    )
+                    TrackRow(if (speed == 1.0f) "1.0x (Normal)" else "${speed}x", state.playbackSpeed == speed) {
+                        PlayerEngine.setPlaybackSpeed(speed)
+                        showSpeedSheet = false
+                    }
                 }
             }
         }
     }
 
-    // Media Info Dialog
     if (showInfoDialog) {
         AlertDialog(
             onDismissRequest = { showInfoDialog = false },
             containerColor = SurfaceDark,
-            title = {
-                Text("Media Information", color = TextPrimary, fontWeight = FontWeight.Bold)
-            },
+            title = { Text("Media Information", color = TextPrimary, fontWeight = FontWeight.Bold) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = mediaItem.title,
-                        color = ElectricCyan,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 14.sp
-                    )
+                    Text(mediaItem.title, color = ElectricCyan, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
                     HorizontalDivider(color = OutlineSubtle)
-                    if (mediaInfoLines.isEmpty()) {
-                        Text("Inspecting streams…", color = TextSecondary, fontSize = 13.sp)
-                    } else {
-                        mediaInfoLines.forEach { line ->
-                            Text(line, color = TextPrimary, fontSize = 13.sp)
-                        }
-                    }
+                    if (state.mediaInfoLines.isEmpty()) Text("Inspecting streams…", color = TextSecondary, fontSize = 13.sp)
+                    else state.mediaInfoLines.forEach { Text(it, color = TextPrimary, fontSize = 13.sp) }
                 }
             },
-            confirmButton = {
-                TextButton(onClick = { showInfoDialog = false }) {
-                    Text("Close", color = ElectricCyan)
-                }
-            }
+            confirmButton = { TextButton(onClick = { showInfoDialog = false }) { Text("Close", color = ElectricCyan) } }
+        )
+    }
+}
+
+@Composable
+private fun StatusPill(text: String, color: Color, onClick: () -> Unit) {
+    Surface(
+        color = Color.Black.copy(alpha = 0.7f),
+        shape = RoundedCornerShape(20.dp),
+        modifier = Modifier.clickable(onClick = onClick)
+    ) {
+        Text(
+            text = text,
+            color = color,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
         )
     }
 }
@@ -1334,97 +969,53 @@ fun PlayerScreen(
 private fun ControlChipButton(
     icon: ImageVector,
     label: String,
+    active: Boolean = false,
     onClick: () -> Unit
 ) {
+    val tint = if (active) ElectricCyan else Color.White
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier
             .clip(RoundedCornerShape(10.dp))
+            .background(if (active) ElectricCyan.copy(alpha = 0.16f) else Color.Transparent)
             .clickable(onClick = onClick)
-            .padding(horizontal = 6.dp, vertical = 6.dp)
+            .padding(horizontal = 8.dp, vertical = 6.dp)
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = label,
-            tint = Color.White,
-            modifier = Modifier.size(20.dp)
-        )
+        Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(20.dp))
         Spacer(Modifier.height(2.dp))
-        Text(
-            text = label,
-            color = Color.White.copy(alpha = 0.88f),
-            fontSize = 10.sp,
-            fontWeight = FontWeight.Medium,
-            maxLines = 1
-        )
+        Text(label, color = tint.copy(alpha = 0.92f), fontSize = 10.sp, fontWeight = if (active) FontWeight.Bold else FontWeight.Medium, maxLines = 1)
     }
 }
 
 @Composable
-private fun TrackRow(
-    name: String,
-    selected: Boolean,
-    onClick: () -> Unit
-) {
+private fun TrackRow(name: String, selected: Boolean, onClick: () -> Unit) {
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(horizontal = 20.dp, vertical = 14.dp),
+        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 20.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(
-            text = name,
-            color = if (selected) ElectricCyan else TextPrimary,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-            modifier = Modifier.weight(1f)
-        )
-        if (selected) {
-            Icon(
-                imageVector = Icons.Rounded.Check,
-                contentDescription = "Selected",
-                tint = ElectricCyan,
-                modifier = Modifier.size(20.dp)
-            )
-        }
+        Text(name, color = if (selected) ElectricCyan else TextPrimary, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal, modifier = Modifier.weight(1f))
+        if (selected) Icon(Icons.Rounded.Check, contentDescription = null, tint = ElectricCyan, modifier = Modifier.size(20.dp))
     }
 }
 
 @Composable
 private fun GestureHud(mode: HudMode, value: Float, text: String) {
-    Surface(
-        color = Color.Black.copy(alpha = 0.72f),
-        shape = RoundedCornerShape(16.dp)
-    ) {
-        Column(
-            modifier = Modifier.padding(horizontal = 22.dp, vertical = 16.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
+    Surface(color = Color.Black.copy(alpha = 0.74f), shape = RoundedCornerShape(16.dp)) {
+        Column(modifier = Modifier.padding(horizontal = 22.dp, vertical = 16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             val icon = when (mode) {
                 HudMode.BRIGHTNESS -> Icons.Rounded.BrightnessHigh
                 HudMode.VOLUME -> Icons.AutoMirrored.Rounded.VolumeUp
                 HudMode.DOUBLE_TAP_BACK -> Icons.Rounded.FastRewind
                 HudMode.DOUBLE_TAP_FORWARD -> Icons.Rounded.FastForward
-                else -> Icons.Rounded.Speed
+                else -> Icons.Rounded.AspectRatio
             }
             Icon(icon, contentDescription = null, tint = ElectricCyan, modifier = Modifier.size(30.dp))
             Spacer(Modifier.height(8.dp))
             Text(text = text, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
-            if (mode == HudMode.BRIGHTNESS || mode == HudMode.VOLUME) {
+            if (mode == HudMode.BRIGHTNESS || mode == HudMode.VOLUME || mode == HudMode.ZOOM) {
                 Spacer(Modifier.height(8.dp))
-                Box(
-                    modifier = Modifier
-                        .width(120.dp)
-                        .height(5.dp)
-                        .clip(RoundedCornerShape(3.dp))
-                        .background(Color.White.copy(alpha = 0.25f))
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxHeight()
-                            .fillMaxWidth(value.coerceIn(0f, 1f))
-                            .background(ElectricCyan)
-                    )
+                Box(modifier = Modifier.width(120.dp).height(5.dp).clip(RoundedCornerShape(3.dp)).background(Color.White.copy(alpha = 0.25f))) {
+                    Box(modifier = Modifier.fillMaxHeight().fillMaxWidth(value.coerceIn(0f, 1f)).background(if (text.contains("BOOST")) ErrorCoral else ElectricCyan))
                 }
             }
         }
@@ -1442,69 +1033,29 @@ private fun AudioVisualizerBackdrop(
     val pulse by infinite.animateFloat(
         initialValue = 0.92f,
         targetValue = 1.08f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(1100, easing = LinearEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
+        animationSpec = infiniteRepeatable(animation = tween(1100, easing = LinearEasing), repeatMode = AnimRepeatMode.Reverse),
         label = "pulse"
     )
     Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(
-                Brush.radialGradient(
-                    colors = listOf(Color(0xFF172554), Color(0xFF0A0C10)),
-                    radius = 1200f
-                )
-            ),
+        modifier = Modifier.fillMaxSize().background(Brush.radialGradient(colors = listOf(Color(0xFF172554), Color(0xFF0A0C10)), radius = 1200f)),
         contentAlignment = Alignment.Center
     ) {
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            modifier = Modifier.padding(horizontal = 32.dp)
-        ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(horizontal = 32.dp)) {
             Box(
-                modifier = Modifier
-                    .size((if (isPlaying) 140f * pulse else 140f).dp)
-                    .clip(CircleShape)
-                    .background(
-                        Brush.linearGradient(listOf(ElectricCyan, IndigoAccent))
-                    ),
+                modifier = Modifier.size((if (isPlaying) 140f * pulse else 140f).dp).clip(CircleShape).background(Brush.linearGradient(listOf(ElectricCyan, IndigoAccent))),
                 contentAlignment = Alignment.Center
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.GraphicEq,
-                    contentDescription = null,
-                    tint = Color(0xFF04131E),
-                    modifier = Modifier.size(64.dp)
-                )
+                Icon(Icons.Rounded.GraphicEq, contentDescription = null, tint = Color(0xFF04131E), modifier = Modifier.size(64.dp))
             }
             Spacer(Modifier.height(28.dp))
-            Text(
-                text = title,
-                color = Color.White,
-                fontSize = 20.sp,
-                fontWeight = FontWeight.Bold,
-                maxLines = 2,
-                textAlign = TextAlign.Center,
-                overflow = TextOverflow.Ellipsis
-            )
+            Text(title, color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold, maxLines = 2, textAlign = TextAlign.Center, overflow = TextOverflow.Ellipsis)
             if (!artist.isNullOrBlank()) {
                 Spacer(Modifier.height(6.dp))
-                Text(text = artist, color = TextSecondary, fontSize = 14.sp)
+                Text(artist, color = TextSecondary, fontSize = 14.sp)
             }
             Spacer(Modifier.height(10.dp))
-            Surface(
-                color = ElectricCyan.copy(alpha = 0.16f),
-                shape = RoundedCornerShape(8.dp)
-            ) {
-                Text(
-                    text = formatBadge,
-                    color = ElectricCyan,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
-                )
+            Surface(color = ElectricCyan.copy(alpha = 0.16f), shape = RoundedCornerShape(8.dp)) {
+                Text(formatBadge, color = ElectricCyan, fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
             }
         }
     }
