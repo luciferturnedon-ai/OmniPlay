@@ -24,7 +24,7 @@ class PlaybackService : Service() {
     override fun onCreate() {
         super.onCreate()
         createChannel()
-        mediaSession = MediaSessionCompat(this, "OmniPlaySession").apply {
+        mediaSession = MediaSessionCompat(this, "KMBSVideoPlayerSession").apply {
             setCallback(object : MediaSessionCompat.Callback() {
                 override fun onPlay() = PlayerEngine.play()
                 override fun onPause() = PlayerEngine.pause()
@@ -74,7 +74,7 @@ class PlaybackService : Service() {
 
     private fun buildNotification(state: PlaybackUiState): Notification {
         val item = state.currentItem
-        val title = item?.title ?: "OmniPlay"
+        val title = item?.title ?: "KMBS Video Player"
         val subtitle = buildString {
             append(item?.formatBadge ?: "Media")
             if (state.activeCastName != null) {
@@ -166,7 +166,7 @@ class PlaybackService : Service() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
                 CHANNEL_ID,
-                "OmniPlay Playback",
+                "KMBS Video Player Playback",
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
                 description = "Background media playback controls"

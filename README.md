@@ -1,10 +1,10 @@
-# OmniPlay
+# KMBS Video Player
 
 A feature-packed Android all-format video and audio player built with **Kotlin**, **Jetpack Compose**, **Material 3**, and **libVLC 3.7.0**.
 
 ## Download & Install
 1. Open the **Releases** section of this repository.
-2. Download `OmniPlay-v1.0.0-debug.apk` onto your Android phone (Android 7.0 / API 24 or higher).
+2. Download `KMBS-Video-Player-v1.0.0-debug.apk` onto your Android phone (Android 7.0 / API 24 or higher).
 3. Tap the downloaded APK and allow *Install unknown apps* if prompted.
 
 ## Supported Formats
