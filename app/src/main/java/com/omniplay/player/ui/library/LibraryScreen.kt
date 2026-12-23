@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -259,7 +260,7 @@ fun LibraryScreen(
                             Spacer(Modifier.width(10.dp))
                             Column {
                                 Text("KMBS Video Player", color = TextPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                                Text("v1.2 • All-Format Player", color = ElectricCyan.copy(alpha = 0.85f), fontSize = 10.sp, fontWeight = FontWeight.Medium)
+                                Text("v1.3 • All-Format 4K Player", color = ElectricCyan.copy(alpha = 0.85f), fontSize = 10.sp, fontWeight = FontWeight.Medium)
                             }
                         }
                     },
@@ -567,8 +568,7 @@ fun LibraryScreen(
                                                 }
                                             }
                                         }
-                                        items(filteredVideos, key = { it.id }) { item ->
-                                            val idx = filteredVideos.indexOf(item)
+                                        itemsIndexed(filteredVideos, key = { _, it -> it.id }) { idx, item ->
                                             VideoListCard(
                                                 item = item,
                                                 progress = progressMap[item.uriString] ?: 0f,
@@ -610,8 +610,7 @@ fun LibraryScreen(
                                             contentPadding = PaddingValues(16.dp),
                                             verticalArrangement = Arrangement.spacedBy(10.dp)
                                         ) {
-                                            items(openedFolder.items, key = { it.id }) { item ->
-                                                val idx = openedFolder.items.indexOf(item)
+                                            itemsIndexed(openedFolder.items, key = { _, it -> it.id }) { idx, item ->
                                                 VideoListCard(
                                                     item = item,
                                                     progress = progressMap[item.uriString] ?: 0f,
@@ -686,8 +685,7 @@ fun LibraryScreen(
                                         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                                         verticalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
-                                        items(filteredAudio, key = { it.id }) { item ->
-                                            val idx = filteredAudio.indexOf(item)
+                                        itemsIndexed(filteredAudio, key = { _, it -> it.id }) { idx, item ->
                                             AudioListCard(
                                                 item = item,
                                                 onClick = { onPlayQueue(filteredAudio, idx, false) },

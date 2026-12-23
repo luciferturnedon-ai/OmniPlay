@@ -104,43 +104,49 @@ fun NetworkTab(
     var isBrowsing by remember { mutableStateOf(false) }
     var browseError by remember { mutableStateOf<String?>(null) }
 
-    // Live DLNA/UPnP/mDNS/SMB LAN discovery + Chromecast discovery via libVLC
+    // Live DLNA/UPnP/mDNS/SMB LAN discovery + Chromecast discovery via libVLC (off main thread)
     DisposableEffect(Unit) {
-        val libVlc = PlayerEngine.ensureInitialized(context)
-        PlayerEngine.startCastDiscovery(context)
-
         val discoverers = mutableListOf<MediaDiscoverer>()
-        val descs = runCatching { MediaDiscoverer.list(libVlc, MediaDiscoverer.Description.Category.Lan) }.getOrNull()
-        if (descs != null) {
-            for (desc in descs) {
-                val md = MediaDiscoverer(libVlc, desc.name)
-                runCatching {
-                    val ml = md.mediaList
-                    ml?.setEventListener({
-                        discoveredLan.clear()
-                        for (i in 0 until ml.count) {
-                            val m = ml.getMediaAt(i) ?: continue
-                            val uriStr = m.uri?.toString() ?: continue
-                            val title = m.getMeta(IMedia.Meta.Title)?.takeIf { it.isNotBlank() } ?: desc.longName
-                            discoveredLan.add(
-                                RemoteEntry(
-                                    title = title,
-                                    uriString = uriStr,
-                                    isDirectory = true
-                                )
-                            )
-                        }
-                    }, android.os.Handler(android.os.Looper.getMainLooper()))
-                    md.start()
-                    discoverers.add(md)
+        val job = scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val libVlc = PlayerEngine.ensureInitialized(context)
+            PlayerEngine.startCastDiscovery(context)
+            val descs = runCatching { MediaDiscoverer.list(libVlc, MediaDiscoverer.Description.Category.Lan) }.getOrNull()
+            if (descs != null) {
+                for (desc in descs) {
+                    val md = MediaDiscoverer(libVlc, desc.name)
+                    runCatching {
+                        val ml = md.mediaList
+                        ml?.setEventListener({
+                            val found = mutableListOf<RemoteEntry>()
+                            for (i in 0 until ml.count) {
+                                val m = ml.getMediaAt(i) ?: continue
+                                val uriStr = m.uri?.toString()
+                                val title = m.getMeta(IMedia.Meta.Title)?.takeIf { it.isNotBlank() } ?: desc.longName
+                                m.release()
+                                if (!uriStr.isNullOrBlank()) {
+                                    found.add(RemoteEntry(title = title, uriString = uriStr, isDirectory = true))
+                                }
+                            }
+                            if (found.isNotEmpty()) {
+                                discoveredLan.clear()
+                                discoveredLan.addAll(found.distinctBy { it.uriString })
+                            }
+                        }, android.os.Handler(android.os.Looper.getMainLooper()))
+                        md.start()
+                        synchronized(discoverers) { discoverers.add(md) }
+                    }
                 }
             }
         }
 
         onDispose {
-            discoverers.forEach { d ->
-                runCatching { d.stop() }
-                runCatching { d.release() }
+            job.cancel()
+            scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                val toStop = synchronized(discoverers) { discoverers.toList().also { discoverers.clear() } }
+                toStop.forEach { d ->
+                    runCatching { d.stop() }
+                    runCatching { d.release() }
+                }
             }
             PlayerEngine.stopCastDiscovery()
         }
@@ -151,7 +157,9 @@ fun NetworkTab(
             isBrowsing = true
             browseError = null
             if (pushStack) browsingStack = browsingStack + entry
-            val libVlc = PlayerEngine.ensureInitialized(context)
+            val libVlc = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                PlayerEngine.ensureInitialized(context)
+            }
             NetworkBrowser.listDirectory(libVlc, entry.uriString, entry.vlcOptions)
                 .onSuccess { list -> browsedEntries = list }
                 .onFailure { err ->

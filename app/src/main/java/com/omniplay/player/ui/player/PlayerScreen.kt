@@ -208,7 +208,9 @@ fun PlayerScreen(
             scope.launch {
                 val cached = MediaScanner.copySubtitleToCache(context, uri)
                 if (cached != null) {
-                    val ok = PlayerEngine.addExternalSubtitle(Uri.fromFile(cached))
+                    val ok = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        PlayerEngine.addExternalSubtitle(Uri.fromFile(cached))
+                    }
                     Toast.makeText(
                         context,
                         if (ok) "Subtitle loaded" else "Could not load subtitle",
@@ -320,11 +322,15 @@ fun PlayerScreen(
             onRelease = { layout -> PlayerEngine.detachVideoLayout(layout) },
             modifier = Modifier
                 .fillMaxSize()
-                .graphicsLayer(
-                    scaleX = pinchZoom,
-                    scaleY = pinchZoom,
-                    translationX = panX,
-                    translationY = panY
+                .then(
+                    if (pinchZoom > 1.01f) {
+                        Modifier.graphicsLayer(
+                            scaleX = pinchZoom,
+                            scaleY = pinchZoom,
+                            translationX = panX,
+                            translationY = panY
+                        )
+                    } else Modifier
                 )
         )
 
@@ -457,7 +463,7 @@ fun PlayerScreen(
                                             hudValue = ratio * 0.5f
                                             hudText = "${(ratio * 100).roundToInt()}%"
                                         } else {
-                                            PlayerEngine.setVolumeBoost(smoothBoost.roundToInt())
+                                            PlayerEngine.setVolumeBoost(smoothBoost.roundToInt(), persist = false)
                                             hudValue = (smoothBoost / 200f).coerceIn(0f, 1f)
                                             hudText = if (smoothBoost > 100f) "${smoothBoost.roundToInt()}% BOOST" else "${smoothBoost.roundToInt()}%"
                                         }
@@ -469,8 +475,13 @@ fun PlayerScreen(
                                     totalPanX += pan.x
                                     val range = state.durationMs.coerceAtMost(180_000L).coerceAtLeast(30_000L)
                                     val deltaMs = ((totalPanX / w) * range).toLong()
-                                    targetTimeMs = (startTimeMs + deltaMs).coerceIn(0L, state.durationMs)
-                                    PlayerEngine.seekTo(targetTimeMs)
+                                    val nextTarget = (startTimeMs + deltaMs).coerceIn(0L, state.durationMs)
+                                    if (abs(nextTarget - targetTimeMs) >= 1500L) {
+                                        targetTimeMs = nextTarget
+                                        PlayerEngine.seekTo(targetTimeMs, updateNotification = false)
+                                    } else {
+                                        targetTimeMs = nextTarget
+                                    }
                                     val diffSec = (targetTimeMs - startTimeMs) / 1000L
                                     val sign = if (diffSec >= 0) "+" else ""
                                     hudMode = HudMode.SEEK
@@ -494,13 +505,35 @@ fun PlayerScreen(
             GestureHud(mode = hudMode, value = hudValue, text = hudText)
         }
 
-        // Buffering spinner
+        // Buffering spinner with live percentage feedback
         if (state.isBuffering && state.errorMessage == null && !isInPipMode) {
-            CircularProgressIndicator(
-                color = ElectricCyan,
-                strokeWidth = 3.dp,
-                modifier = Modifier.size(52.dp).align(Alignment.Center)
-            )
+            Surface(
+                color = Color.Black.copy(alpha = 0.65f),
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.align(Alignment.Center)
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 18.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    CircularProgressIndicator(
+                        color = ElectricCyan,
+                        strokeWidth = 3.dp,
+                        modifier = Modifier.size(44.dp)
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        text = when {
+                            state.bufferingPercent in 1..99 -> "Buffering ${state.bufferingPercent}%…"
+                            mediaItem.sourceLabel == "DRIVE" -> "Loading from Google Drive…"
+                            else -> "Loading…"
+                        },
+                        color = Color.White,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+            }
         }
 
         // Active status pills (Pinch Zoom reset / A-B loop / Sleep Timer)
@@ -559,14 +592,14 @@ fun PlayerScreen(
                     Spacer(Modifier.height(12.dp))
                     Text(state.errorMessage ?: "", color = TextPrimary, fontSize = 14.sp, textAlign = TextAlign.Center)
                     Spacer(Modifier.height(16.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         if (state.decoderMode != DecoderMode.SW) {
                             Surface(
                                 color = ElectricCyan,
                                 shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier.clickable { PlayerEngine.setDecoderMode(context, DecoderMode.SW) }
                             ) {
-                                Text("Try SW Decoder", color = Color(0xFF04131E), fontWeight = FontWeight.Bold, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp))
+                                Text("Try SW", color = Color(0xFF04131E), fontWeight = FontWeight.Bold, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp))
                             }
                         }
                         Surface(
@@ -574,7 +607,16 @@ fun PlayerScreen(
                             shape = RoundedCornerShape(10.dp),
                             modifier = Modifier.clickable { PlayerEngine.reloadCurrent(context) }
                         ) {
-                            Text("Retry", color = TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp))
+                            Text("Retry", color = TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp))
+                        }
+                        if (state.queue.size > 1) {
+                            Surface(
+                                color = IndigoAccent,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.clickable { PlayerEngine.playNext(context) }
+                            ) {
+                                Text("Next", color = Color(0xFF0F1028), fontWeight = FontWeight.Bold, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp))
+                            }
                         }
                     }
                 }

@@ -4,6 +4,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.res.AssetFileDescriptor
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
@@ -33,6 +34,9 @@ import org.videolan.libvlc.RendererDiscoverer
 import org.videolan.libvlc.RendererItem
 import org.videolan.libvlc.interfaces.IMedia
 import org.videolan.libvlc.util.VLCVideoLayout
+import java.io.FileDescriptor
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.random.Random
 
 data class PlaybackUiState(
@@ -43,6 +47,7 @@ data class PlaybackUiState(
     val repeatMode: RepeatMode = RepeatMode.OFF,
     val isPlaying: Boolean = false,
     val isBuffering: Boolean = false,
+    val bufferingPercent: Int = 0,
     val errorMessage: String? = null,
     val currentTimeMs: Long = 0L,
     val durationMs: Long = 0L,
@@ -68,18 +73,43 @@ data class PlaybackUiState(
 
 object PlayerEngine {
     private val mainHandler = Handler(Looper.getMainLooper())
+
+    // Dedicated single-threaded executor for ALL blocking native libVLC & ContentResolver fd calls.
+    // Guarantees the Android UI thread is NEVER blocked (eliminates ANR popups even on slow Google Drive / 4K streams).
+    private val vlcExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "KMBS-VLC-Engine").apply { priority = Thread.NORM_PRIORITY + 1 }
+    }
+    // Separate executor for I/O persistence (history JSON, equalizer prefs, closing old fds).
+    private val ioExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "KMBS-IO").apply { isDaemon = true }
+    }
+
+    // Incremented on every new load request so slow/stale Drive opens bail out cleanly without blocking or overwriting.
+    private val loadGeneration = AtomicLong(0L)
+    private val lastServiceUpdateMs = AtomicLong(0L)
+    private val lastTrackRefreshMs = AtomicLong(0L)
+
+    @Volatile
     private var appContext: Context? = null
+    @Volatile
     private var historyStore: PlaybackHistoryStore? = null
+    @Volatile
     private var eqStore: EqualizerStore? = null
 
+    @Volatile
     private var _libVlc: LibVLC? = null
+    @Volatile
     private var _mediaPlayer: MediaPlayer? = null
     private var currentPfd: ParcelFileDescriptor? = null
+    private var currentAfd: AssetFileDescriptor? = null
     private var currentMedia: Media? = null
+    @Volatile
     private var attachedLayout: VLCVideoLayout? = null
 
     private var originalQueue: List<MediaItem> = emptyList()
+    @Volatile
     private var pendingResumeMs: Long = 0L
+    @Volatile
     private var hasAppliedInitialResume: Boolean = false
 
     private var audioManager: AudioManager? = null
@@ -123,46 +153,79 @@ object PlayerEngine {
         }
     }
 
-    private val focusHelperReady: Boolean
-        get() = audioManager != null
-
-    fun ensureInitialized(context: Context): LibVLC {
+    /**
+     * Lightweight, non-blocking context bootstrap safe to call from Activity.onCreate().
+     * Initializes native LibVLC asynchronously on vlcExecutor so startup never stutters.
+     */
+    fun initAsync(context: Context) {
         val ctx = context.applicationContext
         appContext = ctx
-        if (historyStore == null) historyStore = PlaybackHistoryStore(ctx)
-        if (eqStore == null) {
-            eqStore = EqualizerStore(ctx)
-            _state.update { it.copy(equalizer = eqStore!!.load()) }
-        }
         if (audioManager == null) {
             audioManager = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
         }
+        ioExecutor.execute {
+            if (historyStore == null) historyStore = PlaybackHistoryStore(ctx)
+            if (eqStore == null) {
+                val store = EqualizerStore(ctx)
+                eqStore = store
+                val savedEq = store.load()
+                _state.update { it.copy(equalizer = savedEq) }
+            }
+        }
+        vlcExecutor.execute {
+            ensureInitializedInternal(ctx)
+        }
+    }
+
+    /**
+     * Ensures LibVLC & MediaPlayer exist. Safe to call from background threads (like NetworkBrowser).
+     * Avoid calling synchronously on the main thread when avoidable.
+     */
+    fun ensureInitialized(context: Context): LibVLC {
+        val ctx = context.applicationContext
+        appContext = ctx
+        if (audioManager == null) {
+            audioManager = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        }
+        if (historyStore == null) historyStore = PlaybackHistoryStore(ctx)
+        if (eqStore == null) {
+            val store = EqualizerStore(ctx)
+            eqStore = store
+            _state.update { it.copy(equalizer = store.load()) }
+        }
+        return ensureInitializedInternal(ctx)
+    }
+
+    @Synchronized
+    private fun ensureInitializedInternal(ctx: Context): LibVLC {
         if (_libVlc == null) {
+            // Tuned for smooth 4K (H.264 / HEVC / 10-bit / AV1 / VP9) and Google Drive / Wi-Fi streaming
             val options = arrayListOf(
+                "--codec=mediacodec_ndk,mediacodec_jni,all",
+                "--mediacodec-dr",
+                "--avcodec-threads=0",
                 "--audio-time-stretch",
-                "--network-caching=1800",
-                "--file-caching=1000",
+                "--network-caching=4000",
+                "--file-caching=2500",
+                "--live-caching=2500",
+                "--clock-jitter=0",
+                "--clock-synchro=0",
                 "--drop-late-frames",
                 "--skip-frames",
-                "--http-reconnect",
-                "--avcodec-fast"
+                "--http-reconnect"
             )
             _libVlc = LibVLC(ctx, options)
         }
         if (_mediaPlayer == null) {
             val mp = MediaPlayer(_libVlc!!)
             mp.setEventListener { event ->
-                mainHandler.post { handleVlcEvent(event) }
+                handleVlcEvent(event)
             }
             _mediaPlayer = mp
-            applyEqualizer(_state.value.equalizer, persist = false)
+            val eq = _state.value.equalizer
+            applyEqualizerInternal(mp, eq)
         }
         return _libVlc!!
-    }
-
-    fun getMediaPlayer(context: Context): MediaPlayer {
-        ensureInitialized(context)
-        return _mediaPlayer!!
     }
 
     fun getPresetNames(context: Context): List<String> {
@@ -181,21 +244,40 @@ object PlayerEngine {
     }
 
     fun attachVideoLayout(layout: VLCVideoLayout) {
-        val mp = _mediaPlayer ?: return
-        if (attachedLayout !== layout || !mp.vlcVout.areViewsAttached()) {
-            runCatching {
-                if (mp.vlcVout.areViewsAttached()) mp.detachViews()
-                mp.attachViews(layout, null, true, false)
-                attachedLayout = layout
+        if (attachedLayout === layout) return
+        attachedLayout = layout
+        mainHandler.post {
+            val mp = _mediaPlayer ?: run {
+                val ctx = appContext ?: return@post
+                vlcExecutor.execute {
+                    ensureInitializedInternal(ctx)
+                    mainHandler.post {
+                        if (attachedLayout === layout) {
+                            attachVideoLayoutInternal(layout)
+                        }
+                    }
+                }
+                return@post
             }
+            attachVideoLayoutInternal(layout, mp)
+        }
+    }
+
+    private fun attachVideoLayoutInternal(layout: VLCVideoLayout, mp: MediaPlayer? = _mediaPlayer) {
+        val player = mp ?: return
+        runCatching {
+            if (player.vlcVout.areViewsAttached()) {
+                player.detachViews()
+            }
+            // useTextureView = false keeps the hardware SurfaceView overlay path (essential for smooth 4K!)
+            player.attachViews(layout, null, true, false)
         }
     }
 
     fun detachVideoLayout(layout: VLCVideoLayout? = null) {
-        val mp = _mediaPlayer ?: return
         if (layout == null || attachedLayout === layout) {
-            runCatching { mp.detachViews() }
             attachedLayout = null
+            runCatching { _mediaPlayer?.detachViews() }
         }
     }
 
@@ -206,7 +288,8 @@ object PlayerEngine {
         shuffle: Boolean = false
     ) {
         if (items.isEmpty()) return
-        ensureInitialized(context)
+        val ctx = context.applicationContext
+        appContext = ctx
         originalQueue = items
         val queue = if (shuffle) {
             val chosen = items.getOrNull(startIndex)
@@ -223,7 +306,49 @@ object PlayerEngine {
                 shuffleEnabled = shuffle
             )
         }
-        loadAndPlay(context, queue[idx], resetLoop = true)
+        loadAndPlayAsync(ctx, queue[idx], resetLoop = true)
+    }
+
+    /**
+     * Updates titles/metadata of queued items after async Google Drive / SAF resolution finishes,
+     * without interrupting active playback!
+     */
+    fun updateQueueMetadata(resolvedItems: List<MediaItem>) {
+        if (resolvedItems.isEmpty()) return
+        val byUri = resolvedItems.associateBy { it.uriString }
+        originalQueue = originalQueue.map { existing ->
+            val r = byUri[existing.uriString] ?: return@map existing
+            existing.copy(
+                title = r.title.ifBlank { existing.title },
+                extension = r.extension.ifBlank { existing.extension },
+                mimeType = r.mimeType ?: existing.mimeType,
+                kind = r.kind,
+                sourceLabel = r.sourceLabel ?: existing.sourceLabel
+            )
+        }
+        _state.update { cur ->
+            val updatedQueue = cur.queue.map { existing ->
+                val r = byUri[existing.uriString] ?: return@map existing
+                existing.copy(
+                    title = r.title.ifBlank { existing.title },
+                    extension = r.extension.ifBlank { existing.extension },
+                    mimeType = r.mimeType ?: existing.mimeType,
+                    kind = r.kind,
+                    sourceLabel = r.sourceLabel ?: existing.sourceLabel
+                )
+            }
+            val updatedCurrent = cur.currentItem?.let { c ->
+                val r = byUri[c.uriString] ?: return@let c
+                c.copy(
+                    title = r.title.ifBlank { c.title },
+                    extension = r.extension.ifBlank { c.extension },
+                    mimeType = r.mimeType ?: c.mimeType,
+                    kind = r.kind,
+                    sourceLabel = r.sourceLabel ?: c.sourceLabel
+                )
+            }
+            cur.copy(queue = updatedQueue, currentItem = updatedCurrent)
+        }
     }
 
     fun playSingle(context: Context, item: MediaItem) {
@@ -235,7 +360,7 @@ object PlayerEngine {
         if (index !in q.indices) return
         saveCurrentProgress()
         _state.update { it.copy(currentIndex = index) }
-        loadAndPlay(context, q[index], resetLoop = true)
+        loadAndPlayAsync(context.applicationContext, q[index], resetLoop = true)
     }
 
     fun removeFromQueue(index: Int) {
@@ -263,8 +388,7 @@ object PlayerEngine {
             val rest = cur.queue.filter { it.uriString != currentItem?.uriString }.shuffled(Random.Default)
             if (currentItem != null) listOf(currentItem) + rest else cur.queue.shuffled(Random.Default)
         } else {
-            val base = if (originalQueue.isNotEmpty()) originalQueue else cur.queue
-            base
+            if (originalQueue.isNotEmpty()) originalQueue else cur.queue
         }
         val newIdx = currentItem?.let { item ->
             newQueue.indexOfFirst { it.uriString == item.uriString }.takeIf { it >= 0 }
@@ -288,7 +412,7 @@ object PlayerEngine {
     }
 
     fun playNext(context: Context? = appContext, fromEndOfTrack: Boolean = false) {
-        val ctx = context ?: return
+        val ctx = context?.applicationContext ?: return
         val cur = _state.value
         if (cur.queue.isEmpty()) return
 
@@ -308,16 +432,16 @@ object PlayerEngine {
         if (nextIdx < cur.queue.size) {
             saveCurrentProgress()
             _state.update { it.copy(currentIndex = nextIdx) }
-            loadAndPlay(ctx, cur.queue[nextIdx], resetLoop = true)
+            loadAndPlayAsync(ctx, cur.queue[nextIdx], resetLoop = true)
         } else if (cur.repeatMode == RepeatMode.ALL && cur.queue.isNotEmpty()) {
             saveCurrentProgress()
             _state.update { it.copy(currentIndex = 0) }
-            loadAndPlay(ctx, cur.queue[0], resetLoop = true)
+            loadAndPlayAsync(ctx, cur.queue[0], resetLoop = true)
         }
     }
 
     fun playPrevious(context: Context? = appContext) {
-        val ctx = context ?: return
+        val ctx = context?.applicationContext ?: return
         val cur = _state.value
         if (cur.queue.isEmpty()) return
         if (cur.currentTimeMs > 4_000L) {
@@ -327,32 +451,34 @@ object PlayerEngine {
         val prevIdx = if (cur.currentIndex - 1 >= 0) cur.currentIndex - 1 else cur.queue.lastIndex
         saveCurrentProgress()
         _state.update { it.copy(currentIndex = prevIdx) }
-        loadAndPlay(ctx, cur.queue[prevIdx], resetLoop = true)
+        loadAndPlayAsync(ctx, cur.queue[prevIdx], resetLoop = true)
     }
 
-    private fun loadAndPlay(
+    private fun isCloudDriveUri(uriString: String): Boolean {
+        return uriString.contains("com.google.android.apps.docs", ignoreCase = true) ||
+            uriString.contains("drive.google.com", ignoreCase = true) ||
+            uriString.contains("drive.usercontent.google.com", ignoreCase = true) ||
+            uriString.contains("googleapis.com/drive", ignoreCase = true)
+    }
+
+    /**
+     * Opens and plays a media item COMPLETELY off the main thread.
+     * Prevents ANRs when Google Drive or network providers take seconds to open a file descriptor.
+     */
+    private fun loadAndPlayAsync(
         context: Context,
         item: MediaItem,
         resetLoop: Boolean = false,
         resumeOverrideMs: Long? = null
     ) {
-        val libVlc = ensureInitialized(context)
-        val mp = _mediaPlayer ?: return
+        val gen = loadGeneration.incrementAndGet()
 
-        requestAudioFocusAndReceiver(context)
-        runCatching { mp.stop() }
-        currentMedia?.release()
-        currentMedia = null
-        runCatching { currentPfd?.close() }
-        currentPfd = null
-
-        pendingResumeMs = resumeOverrideMs ?: (historyStore?.getPosition(item.uriString) ?: 0L)
-        hasAppliedInitialResume = false
-
+        // Immediate UI state update — zero blocking!
         _state.update {
             it.copy(
                 currentItem = item,
                 isBuffering = true,
+                bufferingPercent = 0,
                 errorMessage = null,
                 currentTimeMs = resumeOverrideMs ?: 0L,
                 durationMs = item.durationMs,
@@ -364,104 +490,229 @@ object PlayerEngine {
             )
         }
 
-        val uri = Uri.parse(item.uriString)
-        val media = try {
-            if (FormatUtils.isNetworkScheme(item.uriString) || uri.scheme == "file") {
-                Media(libVlc, uri)
-            } else {
-                val pfd = context.contentResolver.openFileDescriptor(uri, "r")
-                if (pfd != null) {
-                    currentPfd = pfd
-                    Media(libVlc, pfd.fileDescriptor)
-                } else {
-                    Media(libVlc, uri)
+        mainHandler.post { requestAudioFocusAndReceiver(context) }
+
+        vlcExecutor.execute {
+            if (loadGeneration.get() != gen) return@execute
+
+            val libVlc = ensureInitializedInternal(context)
+            val mp = _mediaPlayer ?: return@execute
+
+            if (historyStore == null) historyStore = PlaybackHistoryStore(context)
+            pendingResumeMs = resumeOverrideMs ?: (historyStore?.getPosition(item.uriString) ?: 0L)
+            hasAppliedInitialResume = false
+
+            // Safely tear down previous media & file descriptors off the UI thread
+            runCatching { mp.stop() }
+            val oldMedia = currentMedia
+            val oldPfd = currentPfd
+            val oldAfd = currentAfd
+            currentMedia = null
+            currentPfd = null
+            currentAfd = null
+            if (oldMedia != null || oldPfd != null || oldAfd != null) {
+                ioExecutor.execute {
+                    runCatching { oldMedia?.release() }
+                    runCatching { oldPfd?.close() }
+                    runCatching { oldAfd?.close() }
                 }
             }
-        } catch (e: Exception) {
-            _state.update {
-                it.copy(
-                    isBuffering = false,
-                    isPlaying = false,
-                    errorMessage = "Unable to open media: ${e.message ?: "Access denied"}"
-                )
+
+            if (loadGeneration.get() != gen) return@execute
+
+            val uri = Uri.parse(item.uriString)
+            var openedPfd: ParcelFileDescriptor? = null
+            var openedAfd: AssetFileDescriptor? = null
+            val media: Media? = try {
+                when {
+                    FormatUtils.isNetworkScheme(item.uriString) || uri.scheme == "file" -> {
+                        Media(libVlc, uri)
+                    }
+                    else -> {
+                        // Try AssetFileDescriptor first (handles Google Drive proxy/cloud files more gracefully on newer Android),
+                        // then fall back to ParcelFileDescriptor, then raw Uri.
+                        val afd = runCatching { context.contentResolver.openAssetFileDescriptor(uri, "r") }.getOrNull()
+                        val fd: FileDescriptor? = if (afd != null) {
+                            openedAfd = afd
+                            afd.fileDescriptor
+                        } else {
+                            val pfd = context.contentResolver.openFileDescriptor(uri, "r")
+                            openedPfd = pfd
+                            pfd?.fileDescriptor
+                        }
+                        if (fd != null) {
+                            Media(libVlc, fd)
+                        } else {
+                            Media(libVlc, uri)
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                runCatching { openedPfd?.close() }
+                runCatching { openedAfd?.close() }
+                if (loadGeneration.get() == gen) {
+                    _state.update {
+                        it.copy(
+                            isBuffering = false,
+                            isPlaying = false,
+                            errorMessage = "Unable to open media: ${e.message ?: "Access denied or cloud file unavailable"}"
+                        )
+                    }
+                }
+                return@execute
             }
-            return
-        }
 
-        when (_state.value.decoderMode) {
-            DecoderMode.HW -> media.setHWDecoderEnabled(true, false)
-            DecoderMode.HW_PLUS -> media.setHWDecoderEnabled(true, true)
-            DecoderMode.SW -> media.setHWDecoderEnabled(false, false)
-        }
-        media.addOption(":network-caching=1800")
-        media.addOption(":file-caching=1000")
-        if (_state.value.audioOnlyMode) {
-            media.addOption(":no-video")
-        }
-        item.vlcOptions.forEach { media.addOption(it) }
+            if (media == null || loadGeneration.get() != gen) {
+                runCatching { media?.release() }
+                runCatching { openedPfd?.close() }
+                runCatching { openedAfd?.close() }
+                return@execute
+            }
 
-        currentMedia = media
-        mp.media = media
-        mp.rate = _state.value.playbackSpeed
-        applyAspectAndScaleInternal()
-        mp.volume = _state.value.equalizer.volumeBoostPercent.coerceIn(0, 200)
-        mp.play()
+            currentPfd = openedPfd
+            currentAfd = openedAfd
+            currentMedia = media
 
-        PlaybackService.startOrUpdate(context)
+            val snapshot = _state.value
+            val isDriveOrNet = isCloudDriveUri(item.uriString) || FormatUtils.isNetworkScheme(item.uriString)
+
+            // Decoder & 4K tuning
+            when (snapshot.decoderMode) {
+                DecoderMode.HW -> {
+                    media.setHWDecoderEnabled(true, false)
+                    media.addOption(":mediacodec-dr")
+                }
+                DecoderMode.HW_PLUS -> {
+                    media.setHWDecoderEnabled(true, true)
+                    media.addOption(":mediacodec-dr")
+                }
+                DecoderMode.SW -> {
+                    media.setHWDecoderEnabled(false, false)
+                    media.addOption(":avcodec-threads=0")
+                }
+            }
+
+            // Larger caching for 4K and Google Drive / network files to prevent stuttering
+            if (isDriveOrNet) {
+                media.addOption(":network-caching=5000")
+                media.addOption(":file-caching=4000")
+                media.addOption(":live-caching=3500")
+            } else {
+                media.addOption(":network-caching=3500")
+                media.addOption(":file-caching=2000")
+            }
+            media.addOption(":clock-jitter=0")
+            media.addOption(":clock-synchro=0")
+            media.addOption(":drop-late-frames")
+            media.addOption(":skip-frames")
+
+            if (snapshot.audioOnlyMode) {
+                media.addOption(":no-video")
+            }
+            item.vlcOptions.forEach { media.addOption(it) }
+
+            if (loadGeneration.get() != gen) return@execute
+
+            mp.media = media
+            mp.rate = snapshot.playbackSpeed
+            applyAspectAndScaleInternal(mp, snapshot)
+            mp.volume = snapshot.equalizer.volumeBoostPercent.coerceIn(0, 200)
+            mp.play()
+
+            // Ensure video layout is attached on main thread if a surface is ready
+            attachedLayout?.let { layout ->
+                mainHandler.post {
+                    if (attachedLayout === layout && !mp.vlcVout.areViewsAttached()) {
+                        attachVideoLayoutInternal(layout, mp)
+                    }
+                }
+            }
+            notifyService(context, force = true)
+        }
     }
 
     fun reloadCurrent(context: Context = appContext!!) {
         val item = _state.value.currentItem ?: return
-        val pos = runCatching { _mediaPlayer?.time }.getOrNull() ?: _state.value.currentTimeMs
-        loadAndPlay(context, item, resetLoop = false, resumeOverrideMs = pos)
+        val pos = _state.value.currentTimeMs
+        loadAndPlayAsync(context.applicationContext, item, resetLoop = false, resumeOverrideMs = pos)
     }
 
     fun togglePlayPause() {
-        val mp = _mediaPlayer ?: return
-        if (mp.isPlaying) {
-            pause()
-        } else {
-            play()
+        val ctx = appContext
+        vlcExecutor.execute {
+            val mp = _mediaPlayer ?: return@execute
+            if (mp.isPlaying) {
+                saveCurrentProgressAsync()
+                runCatching { mp.pause() }
+            } else {
+                if (ctx != null) mainHandler.post { requestAudioFocusAndReceiver(ctx) }
+                runCatching { mp.play() }
+            }
+            if (ctx != null) notifyService(ctx, force = true)
         }
     }
 
     fun play() {
         val ctx = appContext
-        if (ctx != null) requestAudioFocusAndReceiver(ctx)
-        runCatching { _mediaPlayer?.play() }
-        if (ctx != null) PlaybackService.startOrUpdate(ctx)
+        if (ctx != null) mainHandler.post { requestAudioFocusAndReceiver(ctx) }
+        vlcExecutor.execute {
+            runCatching { _mediaPlayer?.play() }
+            if (ctx != null) notifyService(ctx, force = true)
+        }
     }
 
     fun pause() {
         saveCurrentProgress()
-        runCatching { _mediaPlayer?.pause() }
-        appContext?.let { PlaybackService.startOrUpdate(it) }
+        vlcExecutor.execute {
+            runCatching { _mediaPlayer?.pause() }
+            appContext?.let { notifyService(it, force = true) }
+        }
     }
 
     fun stop() {
+        loadGeneration.incrementAndGet()
         saveCurrentProgress()
-        runCatching { _mediaPlayer?.stop() }
         clearSleepTimer()
-        _state.update { it.copy(isPlaying = false, isBuffering = false) }
+        _state.update { it.copy(isPlaying = false, isBuffering = false, bufferingPercent = 0) }
+        vlcExecutor.execute {
+            runCatching { _mediaPlayer?.stop() }
+            val oldMedia = currentMedia
+            val oldPfd = currentPfd
+            val oldAfd = currentAfd
+            currentMedia = null
+            currentPfd = null
+            currentAfd = null
+            ioExecutor.execute {
+                runCatching { oldMedia?.release() }
+                runCatching { oldPfd?.close() }
+                runCatching { oldAfd?.close() }
+            }
+        }
         appContext?.let { PlaybackService.stopService(it) }
     }
 
-    fun seekTo(positionMs: Long) {
+    fun seekTo(positionMs: Long, updateNotification: Boolean = false) {
         val dur = _state.value.durationMs
         val target = if (dur > 0L) positionMs.coerceIn(0L, dur) else positionMs.coerceAtLeast(0L)
-        runCatching { _mediaPlayer?.time = target }
         _state.update { it.copy(currentTimeMs = target) }
-        appContext?.let { PlaybackService.startOrUpdate(it) }
+        vlcExecutor.execute {
+            runCatching { _mediaPlayer?.time = target }
+            if (updateNotification) {
+                appContext?.let { notifyService(it, force = false) }
+            }
+        }
     }
 
     fun seekRelative(deltaMs: Long) {
-        val base = runCatching { _mediaPlayer?.time }.getOrNull() ?: _state.value.currentTimeMs
-        seekTo(base + deltaMs)
+        val target = _state.value.currentTimeMs + deltaMs
+        seekTo(target, updateNotification = true)
     }
 
     fun setPlaybackSpeed(speed: Float) {
-        runCatching { _mediaPlayer?.rate = speed }
         _state.update { it.copy(playbackSpeed = speed) }
+        vlcExecutor.execute {
+            runCatching { _mediaPlayer?.rate = speed }
+        }
     }
 
     fun setDecoderMode(context: Context, mode: DecoderMode) {
@@ -479,18 +730,23 @@ object PlayerEngine {
     }
 
     fun setAudioTrack(id: Int) {
-        runCatching { _mediaPlayer?.setAudioTrack(id) }
-        refreshTracks()
+        vlcExecutor.execute {
+            runCatching { _mediaPlayer?.setAudioTrack(id) }
+            refreshTracksInternal()
+        }
     }
 
     fun setSubtitleTrack(id: Int) {
-        runCatching { _mediaPlayer?.setSpuTrack(id) }
-        refreshTracks()
+        vlcExecutor.execute {
+            runCatching { _mediaPlayer?.setSpuTrack(id) }
+            refreshTracksInternal()
+        }
     }
 
     fun addExternalSubtitle(uri: Uri): Boolean {
+        val mp = _mediaPlayer ?: return false
         val ok = runCatching {
-            _mediaPlayer?.addSlave(IMedia.Slave.Type.Subtitle, uri, true) ?: false
+            mp.addSlave(IMedia.Slave.Type.Subtitle, uri, true)
         }.getOrDefault(false)
         if (ok) {
             mainHandler.postDelayed({ refreshTracks() }, 400L)
@@ -498,7 +754,6 @@ object PlayerEngine {
         return ok
     }
 
-    // MX Player-style aspect ratio & scale control
     fun setAspectConfig(
         mode: AspectMode,
         customW: Float = _state.value.customAspectWidth,
@@ -513,12 +768,14 @@ object PlayerEngine {
                 customScalePercent = scalePercent.coerceIn(50f, 300f)
             )
         }
-        applyAspectAndScaleInternal()
+        val snapshot = _state.value
+        vlcExecutor.execute {
+            val mp = _mediaPlayer ?: return@execute
+            applyAspectAndScaleInternal(mp, snapshot)
+        }
     }
 
-    private fun applyAspectAndScaleInternal() {
-        val mp = _mediaPlayer ?: return
-        val s = _state.value
+    private fun applyAspectAndScaleInternal(mp: MediaPlayer, s: PlaybackUiState) {
         runCatching {
             when (s.aspectMode) {
                 AspectMode.FIT -> {
@@ -576,26 +833,32 @@ object PlayerEngine {
         }
     }
 
-    // Equalizer & Volume Boost (0%..200%)
     fun applyEqualizer(eqState: EqualizerState, persist: Boolean = true) {
         val clamped = eqState.copy(
             preAmp = eqState.preAmp.coerceIn(-20f, 20f),
             volumeBoostPercent = eqState.volumeBoostPercent.coerceIn(0, 200)
         )
         _state.update { it.copy(equalizer = clamped) }
-        if (persist) eqStore?.save(clamped)
+        if (persist) {
+            ioExecutor.execute { eqStore?.save(clamped) }
+        }
+        vlcExecutor.execute {
+            val mp = _mediaPlayer ?: return@execute
+            applyEqualizerInternal(mp, clamped)
+        }
+    }
 
-        val mp = _mediaPlayer ?: return
+    private fun applyEqualizerInternal(mp: MediaPlayer, eqState: EqualizerState) {
         runCatching {
-            mp.volume = clamped.volumeBoostPercent
-            if (!clamped.enabled) {
+            mp.volume = eqState.volumeBoostPercent.coerceIn(0, 200)
+            if (!eqState.enabled) {
                 mp.setEqualizer(null)
             } else {
                 val eq = MediaPlayer.Equalizer.create()
-                eq.preAmp = clamped.preAmp
+                eq.preAmp = eqState.preAmp
                 val bandCount = MediaPlayer.Equalizer.getBandCount()
                 for (i in 0 until bandCount) {
-                    val amp = clamped.bands.getOrElse(i) { 0f }.coerceIn(-20f, 20f)
+                    val amp = eqState.bands.getOrElse(i) { 0f }.coerceIn(-20f, 20f)
                     eq.setAmp(i, amp)
                 }
                 mp.setEqualizer(eq)
@@ -603,43 +866,44 @@ object PlayerEngine {
         }
     }
 
-    fun setVolumeBoost(percent: Int) {
-        applyEqualizer(_state.value.equalizer.copy(volumeBoostPercent = percent.coerceIn(0, 200)))
+    fun setVolumeBoost(percent: Int, persist: Boolean = true) {
+        applyEqualizer(_state.value.equalizer.copy(volumeBoostPercent = percent.coerceIn(0, 200)), persist = persist)
     }
 
     fun selectEqPreset(presetIndex: Int) {
-        val count = runCatching { MediaPlayer.Equalizer.getBandCount() }.getOrDefault(10)
-        if (presetIndex < 0) {
+        vlcExecutor.execute {
+            val count = runCatching { MediaPlayer.Equalizer.getBandCount() }.getOrDefault(10)
+            if (presetIndex < 0) {
+                applyEqualizer(
+                    _state.value.equalizer.copy(
+                        enabled = false,
+                        presetIndex = -1,
+                        preAmp = 0f,
+                        bands = List(count) { 0f }
+                    )
+                )
+                return@execute
+            }
+            val preset = runCatching { MediaPlayer.Equalizer.createFromPreset(presetIndex) }.getOrNull() ?: return@execute
+            val bands = List(count) { i -> preset.getAmp(i) }
             applyEqualizer(
                 _state.value.equalizer.copy(
-                    enabled = false,
-                    presetIndex = -1,
-                    preAmp = 0f,
-                    bands = List(count) { 0f }
+                    enabled = true,
+                    presetIndex = presetIndex,
+                    preAmp = preset.preAmp,
+                    bands = bands
                 )
             )
-            return
         }
-        val preset = runCatching { MediaPlayer.Equalizer.createFromPreset(presetIndex) }.getOrNull() ?: return
-        val bands = List(count) { i -> preset.getAmp(i) }
-        applyEqualizer(
-            _state.value.equalizer.copy(
-                enabled = true,
-                presetIndex = presetIndex,
-                preAmp = preset.preAmp,
-                bands = bands
-            )
-        )
     }
 
-    // A-B Loop
     fun setLoopA() {
-        val t = runCatching { _mediaPlayer?.time }.getOrNull() ?: _state.value.currentTimeMs
+        val t = _state.value.currentTimeMs
         _state.update { it.copy(loopAMs = t, loopBMs = it.loopBMs?.takeIf { b -> b > t }) }
     }
 
     fun setLoopB() {
-        val t = runCatching { _mediaPlayer?.time }.getOrNull() ?: _state.value.currentTimeMs
+        val t = _state.value.currentTimeMs
         val a = _state.value.loopAMs ?: 0L
         if (t > a + 500L) {
             _state.update { it.copy(loopAMs = a, loopBMs = t) }
@@ -650,7 +914,6 @@ object PlayerEngine {
         _state.update { it.copy(loopAMs = null, loopBMs = null) }
     }
 
-    // Sleep Timer
     fun setSleepTimerMinutes(minutes: Int) {
         mainHandler.removeCallbacks(sleepTicker)
         if (minutes <= 0) {
@@ -675,16 +938,16 @@ object PlayerEngine {
         _state.update { it.copy(sleepRemainingSec = null, sleepEndOfTrack = false) }
     }
 
-    // Chromecast / Renderer Discovery & Casting
     fun startCastDiscovery(context: Context) {
-        val libVlc = ensureInitialized(context)
-        stopCastDiscovery()
-        val descriptions = runCatching { RendererDiscoverer.list(libVlc) }.getOrNull() ?: return
-        for (desc in descriptions) {
-            val discoverer = RendererDiscoverer(libVlc, desc.name)
-            discoverer.setEventListener { event ->
-                mainHandler.post {
-                    val item = event.item ?: return@post
+        val ctx = context.applicationContext
+        vlcExecutor.execute {
+            val libVlc = ensureInitializedInternal(ctx)
+            stopCastDiscoveryInternal()
+            val descriptions = runCatching { RendererDiscoverer.list(libVlc) }.getOrNull() ?: return@execute
+            for (desc in descriptions) {
+                val discoverer = RendererDiscoverer(libVlc, desc.name)
+                discoverer.setEventListener { event ->
+                    val item = event.item ?: return@setEventListener
                     when (event.type) {
                         RendererDiscoverer.Event.ItemAdded -> {
                             rendererItems[item.displayName] = item
@@ -696,14 +959,18 @@ object PlayerEngine {
                         }
                     }
                 }
-            }
-            if (runCatching { discoverer.start() }.getOrDefault(false)) {
-                rendererDiscoverers.add(discoverer)
+                if (runCatching { discoverer.start() }.getOrDefault(false)) {
+                    rendererDiscoverers.add(discoverer)
+                }
             }
         }
     }
 
     fun stopCastDiscovery() {
+        vlcExecutor.execute { stopCastDiscoveryInternal() }
+    }
+
+    private fun stopCastDiscoveryInternal() {
         rendererDiscoverers.forEach { d ->
             runCatching { d.stop() }
             runCatching { d.release() }
@@ -712,20 +979,31 @@ object PlayerEngine {
     }
 
     fun connectCastDevice(deviceName: String?) {
-        val mp = _mediaPlayer ?: return
-        if (deviceName == null) {
-            runCatching { mp.setRenderer(null) }
-            _state.update { it.copy(activeCastName = null) }
-            return
-        }
-        val item = rendererItems[deviceName] ?: return
-        val res = runCatching { mp.setRenderer(item) }.getOrDefault(-1)
-        if (res == 0) {
-            _state.update { it.copy(activeCastName = deviceName) }
+        vlcExecutor.execute {
+            val mp = _mediaPlayer ?: return@execute
+            if (deviceName == null) {
+                runCatching { mp.setRenderer(null) }
+                _state.update { it.copy(activeCastName = null) }
+                appContext?.let { notifyService(it, force = true) }
+                return@execute
+            }
+            val item = rendererItems[deviceName] ?: return@execute
+            val res = runCatching { mp.setRenderer(item) }.getOrDefault(-1)
+            if (res == 0) {
+                _state.update { it.copy(activeCastName = deviceName) }
+                appContext?.let { notifyService(it, force = true) }
+            }
         }
     }
 
     fun refreshTracks() {
+        val now = System.currentTimeMillis()
+        if (now - lastTrackRefreshMs.get() < 250L) return
+        lastTrackRefreshMs.set(now)
+        vlcExecutor.execute { refreshTracksInternal() }
+    }
+
+    private fun refreshTracksInternal() {
         val mp = _mediaPlayer ?: return
         val aTracks = runCatching { mp.audioTracks }.getOrNull()
         val activeAudio = runCatching { mp.audioTrack }.getOrDefault(-1)
@@ -781,51 +1059,85 @@ object PlayerEngine {
     }
 
     fun saveCurrentProgress(posOverride: Long? = null) {
-        val item = _state.value.currentItem ?: return
-        val pos = posOverride ?: runCatching { _mediaPlayer?.time }.getOrNull() ?: _state.value.currentTimeMs
-        val dur = runCatching { _mediaPlayer?.length }.getOrNull()?.takeIf { it > 0L } ?: _state.value.durationMs
-        if (pos > 0L || dur > 0L) {
+        saveCurrentProgressAsync(posOverride)
+    }
+
+    private fun saveCurrentProgressAsync(posOverride: Long? = null) {
+        val snapshot = _state.value
+        val item = snapshot.currentItem ?: return
+        val pos = posOverride ?: snapshot.currentTimeMs
+        val dur = snapshot.durationMs
+        if (pos <= 0L && dur <= 0L) return
+        ioExecutor.execute {
+            val ctx = appContext
+            if (historyStore == null && ctx != null) historyStore = PlaybackHistoryStore(ctx)
             historyStore?.saveProgress(item, pos, dur)
         }
     }
 
+    private fun notifyService(context: Context, force: Boolean) {
+        val now = System.currentTimeMillis()
+        if (!force && now - lastServiceUpdateMs.get() < 1200L) return
+        lastServiceUpdateMs.set(now)
+        PlaybackService.startOrUpdate(context)
+    }
+
+    /**
+     * Runs on libVLC's native callback thread — ONLY does lock-free StateFlow updates or dispatches to executors!
+     * Never blocks the Android main thread.
+     */
     private fun handleVlcEvent(event: MediaPlayer.Event) {
         val cur = _state.value
         when (event.type) {
             MediaPlayer.Event.Opening -> {
-                _state.update { it.copy(isBuffering = true, errorMessage = null) }
+                _state.update { it.copy(isBuffering = true, bufferingPercent = 0, errorMessage = null) }
             }
             MediaPlayer.Event.Buffering -> {
-                _state.update { it.copy(isBuffering = event.buffering < 99.5f && !it.isPlaying) }
+                val pct = event.buffering.toInt().coerceIn(0, 100)
+                _state.update {
+                    it.copy(
+                        isBuffering = pct < 100,
+                        bufferingPercent = pct
+                    )
+                }
             }
             MediaPlayer.Event.Playing -> {
-                val len = runCatching { _mediaPlayer?.length }.getOrDefault(0L) ?: 0L
-                val finalDur = if (len > 0L) len else cur.durationMs
                 _state.update {
-                    it.copy(isPlaying = true, isBuffering = false, errorMessage = null, durationMs = finalDur)
+                    it.copy(isPlaying = true, isBuffering = false, bufferingPercent = 100, errorMessage = null)
                 }
-                if (!hasAppliedInitialResume && pendingResumeMs > 2_000L && finalDur > 0L && pendingResumeMs < finalDur - 5_000L) {
-                    hasAppliedInitialResume = true
-                    runCatching { _mediaPlayer?.time = pendingResumeMs }
+                vlcExecutor.execute {
+                    val mp = _mediaPlayer ?: return@execute
+                    val len = runCatching { mp.length }.getOrDefault(0L)
+                    val finalDur = if (len > 0L) len else _state.value.durationMs
+                    if (finalDur > 0L) {
+                        _state.update { it.copy(durationMs = finalDur) }
+                    }
+                    if (!hasAppliedInitialResume && pendingResumeMs > 2_000L && finalDur > 0L && pendingResumeMs < finalDur - 5_000L) {
+                        hasAppliedInitialResume = true
+                        runCatching { mp.time = pendingResumeMs }
+                    }
+                    runCatching { mp.volume = _state.value.equalizer.volumeBoostPercent.coerceIn(0, 200) }
+                    refreshTracksInternal()
                 }
-                runCatching { _mediaPlayer?.volume = cur.equalizer.volumeBoostPercent }
-                refreshTracks()
-                appContext?.let { PlaybackService.startOrUpdate(it) }
+                appContext?.let { notifyService(it, force = true) }
             }
             MediaPlayer.Event.Paused -> {
                 _state.update { it.copy(isPlaying = false, isBuffering = false) }
-                appContext?.let { PlaybackService.startOrUpdate(it) }
+                appContext?.let { notifyService(it, force = true) }
             }
             MediaPlayer.Event.Stopped -> {
-                _state.update { it.copy(isPlaying = false, isBuffering = false) }
+                _state.update { it.copy(isPlaying = false, isBuffering = false, bufferingPercent = 0) }
             }
             MediaPlayer.Event.EndReached -> {
                 _state.update { it.copy(isPlaying = false, isBuffering = false) }
-                if (cur.durationMs > 0L) saveCurrentProgress(cur.durationMs)
-                if (cur.queue.size > 1 || cur.repeatMode != RepeatMode.OFF || cur.sleepEndOfTrack) {
-                    playNext(appContext, fromEndOfTrack = true)
-                } else {
-                    appContext?.let { PlaybackService.startOrUpdate(it) }
+                if (cur.durationMs > 0L) saveCurrentProgressAsync(cur.durationMs)
+                mainHandler.post {
+                    val s = _state.value
+                    if (s.queue.size > 1 || s.repeatMode != RepeatMode.OFF || s.sleepEndOfTrack) {
+                        playNext(appContext, fromEndOfTrack = true)
+                    } else {
+                        appContext?.let { notifyService(it, force = true) }
+                    }
                 }
             }
             MediaPlayer.Event.TimeChanged -> {
@@ -834,7 +1146,7 @@ object PlayerEngine {
                 val a = _state.value.loopAMs
                 val b = _state.value.loopBMs
                 if (a != null && b != null && t >= b) {
-                    runCatching { _mediaPlayer?.time = a }
+                    vlcExecutor.execute { runCatching { _mediaPlayer?.time = a } }
                 }
             }
             MediaPlayer.Event.LengthChanged -> {
@@ -852,7 +1164,7 @@ object PlayerEngine {
                     "Unable to play this file or stream. Check access, credentials, or URL."
                 }
                 _state.update { it.copy(isPlaying = false, isBuffering = false, errorMessage = msg) }
-                appContext?.let { PlaybackService.startOrUpdate(it) }
+                appContext?.let { notifyService(it, force = true) }
             }
         }
     }

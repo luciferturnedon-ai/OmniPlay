@@ -46,7 +46,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        PlayerEngine.ensureInitialized(applicationContext)
+        PlayerEngine.initAsync(applicationContext)
         handleIncomingIntent(intent)
 
         val historyStore = PlaybackHistoryStore(applicationContext)
@@ -75,6 +75,13 @@ class MainActivity : ComponentActivity() {
                     PlayerEngine.playSingle(applicationContext, item)
                     showPlayer = true
                     externalMediaState.value = null
+                    // Resolve real display name off the main thread for Drive / content URIs
+                    if (item.uri.scheme == "content") {
+                        scope.launch {
+                            val resolved = MediaScanner.resolveMediaItemsAsync(applicationContext, listOf(item.uri))
+                            PlayerEngine.updateQueueMetadata(resolved)
+                        }
+                    }
                 }
 
                 LaunchedEffect(openPlayerSignal) {
@@ -107,22 +114,21 @@ class MainActivity : ComponentActivity() {
                     if (hasPermission) refreshLibrary()
                 }
 
-                // Multi-file SAF picker (also works for Google Drive app & any exotic format!)
+                // Multi-file SAF / Google Drive picker — zero main-thread blocking!
+                // Immediately creates lightweight placeholders, launches playback, and resolves real Drive names in parallel on IO.
                 val openMultipleLauncher = rememberLauncherForActivityResult(
                     contract = ActivityResultContracts.OpenMultipleDocuments()
                 ) { uris: List<Uri> ->
                     if (uris.isNotEmpty()) {
-                        val items = uris.map { uri ->
-                            runCatching {
-                                contentResolver.takePersistableUriPermission(
-                                    uri,
-                                    Intent.FLAG_GRANT_READ_URI_PERMISSION
-                                )
-                            }
-                            MediaScanner.buildMediaItemFromUri(applicationContext, uri)
+                        val placeholders = uris.mapIndexed { idx, uri ->
+                            MediaScanner.buildQuickPlaceholderItem(uri, idx)
                         }
-                        PlayerEngine.playQueue(applicationContext, items, 0, shuffle = pendingPickerShuffle)
+                        PlayerEngine.playQueue(applicationContext, placeholders, 0, shuffle = pendingPickerShuffle)
                         showPlayer = true
+                        scope.launch {
+                            val resolved = MediaScanner.resolveMediaItemsAsync(applicationContext, uris)
+                            PlayerEngine.updateQueueMetadata(resolved)
+                        }
                     }
                 }
 
@@ -253,10 +259,8 @@ class MainActivity : ComponentActivity() {
         }
         if (intent?.action == Intent.ACTION_VIEW) {
             val uri = intent.data ?: return
-            externalMediaState.value = MediaScanner.buildMediaItemFromUri(
-                applicationContext,
-                uri,
-                intent.type
+            externalMediaState.value = MediaScanner.buildQuickPlaceholderItem(uri, 0).copy(
+                mimeType = intent.type
             )
         }
     }

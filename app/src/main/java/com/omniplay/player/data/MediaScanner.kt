@@ -12,7 +12,11 @@ import com.omniplay.player.model.MediaItem
 import com.omniplay.player.model.MediaKind
 import com.omniplay.player.util.FormatUtils
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.io.FileOutputStream
 
@@ -199,9 +203,70 @@ object MediaScanner {
             ?: uri.toString().substringAfterLast('/').substringBefore('?').ifBlank { "Media" }
     }
 
+    fun isGoogleDriveUri(uri: Uri): Boolean {
+        val host = uri.authority ?: uri.host ?: ""
+        return host.contains("com.google.android.apps.docs", ignoreCase = true) ||
+            host.contains("drive.google.com", ignoreCase = true) ||
+            host.contains("drive.usercontent.google.com", ignoreCase = true)
+    }
+
+    /**
+     * Zero-IPC placeholder item created instantaneously on the UI thread when picking multiple files
+     * (especially from Google Drive) so playback starts right away without ANR freezes.
+     */
+    fun buildQuickPlaceholderItem(uri: Uri, index: Int): MediaItem {
+        val uriStr = uri.toString()
+        val isDrive = isGoogleDriveUri(uri)
+        val isStream = FormatUtils.isNetworkScheme(uriStr)
+        val fallbackName = uri.lastPathSegment
+            ?.substringAfterLast('/')
+            ?.substringBefore('?')
+            ?.takeIf { it.isNotBlank() && !it.all { c -> c.isDigit() } && it.length < 120 }
+            ?: if (isDrive) "Drive Video ${index + 1}" else "Media ${index + 1}"
+        val ext = FormatUtils.extractExtension(fallbackName)
+        return MediaItem(
+            id = "uri_${uriStr.hashCode()}_$index",
+            uriString = uriStr,
+            title = fallbackName,
+            kind = if (isStream) MediaKind.STREAM else if (FormatUtils.isLikelyAudioExtension(ext)) MediaKind.AUDIO else MediaKind.VIDEO,
+            extension = ext,
+            sourceLabel = if (isDrive) "DRIVE" else null
+        )
+    }
+
+    /**
+     * Resolves display names & MIME types for many URIs in parallel on Dispatchers.IO with per-URI timeouts,
+     * so slow Google Drive DocumentsProvider queries never block the UI thread or stall the whole queue.
+     */
+    suspend fun resolveMediaItemsAsync(
+        context: Context,
+        uris: List<Uri>
+    ): List<MediaItem> = coroutineScope {
+        val semaphore = Semaphore(permits = 4)
+        uris.mapIndexed { idx, uri ->
+            async(Dispatchers.IO) {
+                semaphore.acquire()
+                try {
+                    withTimeoutOrNull(3500L) {
+                        runCatching {
+                            context.contentResolver.takePersistableUriPermission(
+                                uri,
+                                android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
+                            )
+                        }
+                        buildMediaItemFromUri(context, uri)
+                    } ?: buildQuickPlaceholderItem(uri, idx)
+                } finally {
+                    semaphore.release()
+                }
+            }
+        }.map { it.await() }
+    }
+
     fun buildMediaItemFromUri(context: Context, uri: Uri, mimeTypeHint: String? = null): MediaItem {
         val uriStr = uri.toString()
         val isStream = FormatUtils.isNetworkScheme(uriStr)
+        val isDrive = isGoogleDriveUri(uri)
         val name = if (isStream) {
             uri.lastPathSegment?.substringAfterLast('/')?.ifBlank { uri.host ?: uriStr } ?: uriStr
         } else {
@@ -220,7 +285,8 @@ object MediaScanner {
             title = name,
             kind = kind,
             mimeType = mime,
-            extension = ext
+            extension = ext,
+            sourceLabel = if (isDrive) "DRIVE" else null
         )
     }
 
