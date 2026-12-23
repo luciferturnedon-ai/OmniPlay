@@ -16,13 +16,23 @@ import android.support.v4.media.session.PlaybackStateCompat
 import androidx.core.app.NotificationCompat
 import androidx.media.app.NotificationCompat.MediaStyle
 import com.omniplay.player.MainActivity
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 
 class PlaybackService : Service() {
 
     private var mediaSession: MediaSessionCompat? = null
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var lastNotificationUpdateMs = 0L
 
     override fun onCreate() {
         super.onCreate()
+        isRunning = true
         createChannel()
         mediaSession = MediaSessionCompat(this, "KMBSVideoPlayerSession").apply {
             setCallback(object : MediaSessionCompat.Callback() {
@@ -39,6 +49,37 @@ class PlaybackService : Service() {
             })
             isActive = true
         }
+
+        // Observe state changes reactively and update NotificationManager in place —
+        // avoids spamming startForegroundService()/startForeground() on every video switch or shuffle!
+        serviceScope.launch {
+            PlayerEngine.state
+                .map { s ->
+                    NotificationSnapshot(
+                        title = s.currentItem?.title ?: "KMBS Video Player",
+                        formatBadge = s.currentItem?.formatBadge ?: "Media",
+                        durationMs = s.durationMs,
+                        isPlaying = s.isPlaying,
+                        queueSize = s.queue.size,
+                        currentIndex = s.currentIndex,
+                        shuffleEnabled = s.shuffleEnabled,
+                        activeCastName = s.activeCastName,
+                        playbackSpeed = s.playbackSpeed
+                    )
+                }
+                .distinctUntilChanged()
+                .collect { snap ->
+                    val now = System.currentTimeMillis()
+                    if (now - lastNotificationUpdateMs < 200L && snap.isPlaying) {
+                        return@collect
+                    }
+                    lastNotificationUpdateMs = now
+                    val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                    runCatching {
+                        nm.notify(NOTIFICATION_ID, buildNotification(snap, PlayerEngine.state.value.currentTimeMs))
+                    }
+                }
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -53,8 +94,19 @@ class PlaybackService : Service() {
                 return START_NOT_STICKY
             }
         }
-        val state = PlayerEngine.state.value
-        val notification = buildNotification(state)
+        val s = PlayerEngine.state.value
+        val snap = NotificationSnapshot(
+            title = s.currentItem?.title ?: "KMBS Video Player",
+            formatBadge = s.currentItem?.formatBadge ?: "Media",
+            durationMs = s.durationMs,
+            isPlaying = s.isPlaying,
+            queueSize = s.queue.size,
+            currentIndex = s.currentIndex,
+            shuffleEnabled = s.shuffleEnabled,
+            activeCastName = s.activeCastName,
+            playbackSpeed = s.playbackSpeed
+        )
+        val notification = buildNotification(snap, s.currentTimeMs)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
         } else {
@@ -64,6 +116,8 @@ class PlaybackService : Service() {
     }
 
     override fun onDestroy() {
+        isRunning = false
+        serviceScope.cancel()
         mediaSession?.isActive = false
         mediaSession?.release()
         mediaSession = null
@@ -72,24 +126,34 @@ class PlaybackService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
-    private fun buildNotification(state: PlaybackUiState): Notification {
-        val item = state.currentItem
-        val title = item?.title ?: "KMBS Video Player"
+    private data class NotificationSnapshot(
+        val title: String,
+        val formatBadge: String,
+        val durationMs: Long,
+        val isPlaying: Boolean,
+        val queueSize: Int,
+        val currentIndex: Int,
+        val shuffleEnabled: Boolean,
+        val activeCastName: String?,
+        val playbackSpeed: Float
+    )
+
+    private fun buildNotification(snap: NotificationSnapshot, currentTimeMs: Long): Notification {
         val subtitle = buildString {
-            append(item?.formatBadge ?: "Media")
-            if (state.activeCastName != null) {
-                append(" • Casting to ${state.activeCastName}")
-            } else if (state.queue.size > 1) {
-                append(" • ${state.currentIndex + 1}/${state.queue.size}")
+            append(snap.formatBadge)
+            if (snap.activeCastName != null) {
+                append(" • Casting to ${snap.activeCastName}")
+            } else if (snap.queueSize > 1) {
+                append(" • ${snap.currentIndex + 1}/${snap.queueSize}")
             }
-            if (state.shuffleEnabled) append(" • Shuffle")
+            if (snap.shuffleEnabled) append(" • Shuffle")
         }
 
         mediaSession?.setMetadata(
             MediaMetadataCompat.Builder()
-                .putString(MediaMetadataCompat.METADATA_KEY_TITLE, title)
+                .putString(MediaMetadataCompat.METADATA_KEY_TITLE, snap.title)
                 .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, subtitle)
-                .putLong(MediaMetadataCompat.METADATA_KEY_DURATION, state.durationMs)
+                .putLong(MediaMetadataCompat.METADATA_KEY_DURATION, snap.durationMs)
                 .build()
         )
         mediaSession?.setPlaybackState(
@@ -104,9 +168,9 @@ class PlaybackService : Service() {
                         PlaybackStateCompat.ACTION_STOP
                 )
                 .setState(
-                    if (state.isPlaying) PlaybackStateCompat.STATE_PLAYING else PlaybackStateCompat.STATE_PAUSED,
-                    state.currentTimeMs,
-                    state.playbackSpeed
+                    if (snap.isPlaying) PlaybackStateCompat.STATE_PLAYING else PlaybackStateCompat.STATE_PAUSED,
+                    currentTimeMs,
+                    snap.playbackSpeed
                 )
                 .build()
         )
@@ -126,7 +190,7 @@ class PlaybackService : Service() {
         val nextIntent = servicePendingIntent(ACTION_NEXT, 3)
         val stopIntent = servicePendingIntent(ACTION_STOP, 4)
 
-        val playPauseIcon = if (state.isPlaying) {
+        val playPauseIcon = if (snap.isPlaying) {
             android.R.drawable.ic_media_pause
         } else {
             android.R.drawable.ic_media_play
@@ -134,14 +198,14 @@ class PlaybackService : Service() {
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_media_play)
-            .setContentTitle(title)
+            .setContentTitle(snap.title)
             .setContentText(subtitle)
             .setContentIntent(contentIntent)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-            .setOngoing(state.isPlaying)
+            .setOngoing(snap.isPlaying)
             .setOnlyAlertOnce(true)
             .addAction(android.R.drawable.ic_media_previous, "Previous", prevIntent)
-            .addAction(playPauseIcon, if (state.isPlaying) "Pause" else "Play", playPauseIntent)
+            .addAction(playPauseIcon, if (snap.isPlaying) "Pause" else "Play", playPauseIntent)
             .addAction(android.R.drawable.ic_media_next, "Next", nextIntent)
             .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Stop", stopIntent)
             .setStyle(
@@ -187,7 +251,16 @@ class PlaybackService : Service() {
         const val ACTION_PREV = "com.omniplay.player.ACTION_PREV"
         const val ACTION_STOP = "com.omniplay.player.ACTION_STOP"
 
-        fun startOrUpdate(context: Context) {
+        @Volatile
+        var isRunning: Boolean = false
+            private set
+
+        /**
+         * Starts PlaybackService as a foreground service ONLY once.
+         * Subsequent track/play/pause/shuffle updates are delivered automatically via PlayerEngine.state flow.
+         */
+        fun ensureStarted(context: Context) {
+            if (isRunning) return
             runCatching {
                 val intent = Intent(context, PlaybackService::class.java)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -199,6 +272,7 @@ class PlaybackService : Service() {
         }
 
         fun stopService(context: Context) {
+            isRunning = false
             runCatching {
                 context.stopService(Intent(context, PlaybackService::class.java))
             }

@@ -260,7 +260,7 @@ fun LibraryScreen(
                             Spacer(Modifier.width(10.dp))
                             Column {
                                 Text("KMBS Video Player", color = TextPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                                Text("v1.3 • All-Format 4K Player", color = ElectricCyan.copy(alpha = 0.85f), fontSize = 10.sp, fontWeight = FontWeight.Medium)
+                                Text("v1.4 • All-Format 4K Player", color = ElectricCyan.copy(alpha = 0.85f), fontSize = 10.sp, fontWeight = FontWeight.Medium)
                             }
                         }
                     },
